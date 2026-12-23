@@ -1,7 +1,8 @@
 import {
-  AlertTriangle, Check, ClipboardCopy, Cpu, Download, FileText, GitCompare, Search, ShieldCheck, Star, Trash2, Upload,
+  AlertTriangle, Check, ClipboardCopy, Cpu, Download, FileText, GitCompare, Loader2, Search, ShieldCheck, Star, Trash2, Upload, Usb,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { pullBetaflightCli, webSerialSupport, type CliPullCommand, type UsbPullProgress } from "./bf-serial";
 import { Dialog } from "./dialogs";
 import { api } from "./model";
 import {
@@ -9,26 +10,81 @@ import {
   type BetaflightBackup,
 } from "./hangar-model";
 
+export function usbStageText(progress: UsbPullProgress, command: CliPullCommand) {
+  switch (progress.stage) {
+    case "selecting": return "Select your flight controller COM port…";
+    case "opening": return "Opening USB serial port (115200)…";
+    case "entering_cli": return "Entering Betaflight CLI mode…";
+    case "reading": {
+      const kb = (progress.bytes / 1024).toFixed(1);
+      return progress.bytes > 0
+        ? `Reading ${command} (${kb} KB · ${progress.lines} lines)…`
+        : `Waiting for ${command} output…`;
+    }
+    case "closing": return "Exiting CLI cleanly…";
+  }
+}
+
 export function BackupUploadDialog({
-  droneId, droneName, defaultFc, close, onSaved,
+  droneId, droneName, defaultFc, expectedTarget = "", initialContent = "", initialLabel = "", close, onSaved,
 }: {
   droneId: string;
   droneName: string;
   defaultFc: string;
+  expectedTarget?: string;
+  initialContent?: string;
+  initialLabel?: string;
   close: () => void;
   onSaved: (backup: BetaflightBackup) => Promise<void>;
 }) {
-  const [content, setContent] = useState("");
-  const [label, setLabel] = useState("");
+  const [content, setContent] = useState(initialContent);
+  const [label, setLabel] = useState(initialLabel);
   const [fcLabel, setFcLabel] = useState(defaultFc);
   const [notes, setNotes] = useState("");
   const [isPrimary, setIsPrimary] = useState(true);
   const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [usbCommand, setUsbCommand] = useState<CliPullCommand>("diff all");
+  const [usbProgress, setUsbProgress] = useState<UsbPullProgress | null>(null);
+  const usbAbortRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const serialSupport = useMemo(() => webSerialSupport(), []);
   const preview = useMemo(() => (content.trim() ? previewParseBetaflight(content) : null), [content]);
+  const targetMismatch = Boolean(
+    expectedTarget.trim() &&
+    preview?.boardTarget &&
+    expectedTarget.trim().toUpperCase() !== preview.boardTarget.trim().toUpperCase(),
+  );
+
+  useEffect(() => () => { usbAbortRef.current?.abort(); }, []);
+
+  async function pullFromFc() {
+    if (usbProgress) return;
+    const controller = new AbortController();
+    usbAbortRef.current = controller;
+    setError("");
+    setUsbProgress({ stage: "selecting", bytes: 0, lines: 0 });
+    try {
+      const result = await pullBetaflightCli(usbCommand, {
+        signal: controller.signal,
+        onProgress: setUsbProgress,
+      });
+      if (!result) return;
+      setContent(result.content);
+      const parsed = previewParseBetaflight(result.content);
+      if (!label.trim()) {
+        const ver = parsed.bfVersion ? ` · BF ${parsed.bfVersion}` : "";
+        setLabel(`USB ${result.command}${ver}`);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      usbAbortRef.current = null;
+      setUsbProgress(null);
+    }
+  }
 
   async function loadFile(file: File) {
     try {
@@ -59,6 +115,50 @@ export function BackupUploadDialog({
         setSaving(false);
       }
     }}>
+      <div className="usb-pull-bar">
+        <div className="usb-pull-info">
+          <div className="row-title-line">
+            <Usb size={16} />
+            <strong>Pull directly from Flight Controller (USB)</strong>
+          </div>
+          <small>
+            {usbProgress
+              ? usbStageText(usbProgress, usbCommand)
+              : serialSupport.supported
+                ? "Read-only over Web Serial — enters CLI, runs command, and exits cleanly. Disconnect Betaflight Configurator first."
+                : serialSupport.reason}
+          </small>
+        </div>
+        <div className="usb-pull-controls">
+          <select
+            aria-label="Betaflight CLI command"
+            className="status-select"
+            value={usbCommand}
+            disabled={Boolean(usbProgress) || !serialSupport.supported}
+            onChange={event => setUsbCommand(event.target.value as CliPullCommand)}
+          >
+            <option value="diff all">diff all</option>
+            <option value="dump all">dump all</option>
+            <option value="diff">diff</option>
+          </select>
+          {usbProgress ? (
+            <button type="button" className="btn compact" onClick={() => usbAbortRef.current?.abort()}>
+              <Loader2 size={14} className="spin" /> Cancel
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn primary compact"
+              disabled={!serialSupport.supported || saving}
+              title={serialSupport.supported ? "Connect to FC via USB and pull CLI backup" : serialSupport.reason}
+              onClick={() => void pullFromFc()}
+            >
+              <Usb size={14} /> Pull from FC
+            </button>
+          )}
+        </div>
+      </div>
+
       <div
         className={`import-box compact-drop${dragging ? " dragging" : ""}`}
         onDragOver={event => { event.preventDefault(); setDragging(true); }}
@@ -98,6 +198,18 @@ export function BackupUploadDialog({
             {preview.mcu && <span className="mono-chip">{preview.mcu}</span>}
             {preview.craftName && <span className="mono-chip">Craft: {preview.craftName}</span>}
             <small>{preview.commands} commands · {preview.lines} lines</small>
+          </div>
+        </div>
+      )}
+
+      {targetMismatch && preview && (
+        <div className="swap-callout" role="alert">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>Board target mismatch</strong>
+            <small>
+              Captured CLI reports <code>{preview.boardTarget}</code>, while {droneName} lists <code>{expectedTarget}</code>. Double-check you plugged in the right quad (or are intentionally recording a new FC swap) before saving.
+            </small>
           </div>
         </div>
       )}
@@ -152,8 +264,8 @@ export function BackupUploadDialog({
 
       {error && <p role="alert" className="error">{error}</p>}
       <footer className="dialog-actions">
-        <button type="button" className="btn" onClick={close}>Cancel</button>
-        <button className="btn primary" disabled={saving || !content.trim()}>Save backup</button>
+        <button type="button" className="btn" onClick={() => { usbAbortRef.current?.abort(); close(); }}>Cancel</button>
+        <button className="btn primary" disabled={saving || Boolean(usbProgress) || !content.trim()}>Save backup</button>
       </footer>
     </form>
   </Dialog>;

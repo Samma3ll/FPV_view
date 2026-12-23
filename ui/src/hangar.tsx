@@ -1,14 +1,15 @@
 import {
   AlertTriangle, Camera, Check, ClipboardCopy, Cpu, Download, Edit3, ExternalLink, FileCode2,
-  Minus, Package, Plane, Plus, Search, ShieldCheck, Star, Terminal, Trash2, Wrench,
+  Loader2, Minus, Package, Plane, Plus, Search, ShieldCheck, Star, Terminal, Trash2, Usb, Wrench,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BackupUploadDialog, BackupViewerDialog } from "./betaflight";
+import { BackupUploadDialog, BackupViewerDialog, usbStageText } from "./betaflight";
+import { pullBetaflightCli, webSerialSupport, type UsbPullProgress } from "./bf-serial";
 import { Dialog } from "./dialogs";
 import { api } from "./model";
 import {
   backupTypeLabel, buildPortableCli, CONSUMABLE_CATEGORIES, CONSUMABLE_UNITS, copyToClipboard,
-  DRONE_CLASSES, emptySpecs, formatDate, formatDateTime, STATUS_META,
+  DRONE_CLASSES, emptySpecs, formatDate, formatDateTime, previewParseBetaflight, STATUS_META,
   type BetaflightBackup, type Consumable, type Drone, type DroneSpecs, type DroneStatus,
 } from "./hangar-model";
 
@@ -44,10 +45,44 @@ export function HangarView({
   const [droneModal, setDroneModal] = useState<"new" | Drone | null>(null);
   const [consumableModal, setConsumableModal] = useState<"new" | Consumable | null>(null);
   const [backupUploadOpen, setBackupUploadOpen] = useState(false);
+  const [backupDraft, setBackupDraft] = useState<{ content: string; label: string } | null>(null);
+  const [usbPullProgress, setUsbPullProgress] = useState<UsbPullProgress | null>(null);
+  const usbPullAbortRef = useRef<AbortController | null>(null);
   const [viewerBackupId, setViewerBackupId] = useState<string | null>(null);
   const [linkPartsOpen, setLinkPartsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const serialSupport = useMemo(() => webSerialSupport(), []);
+
+  useEffect(() => () => { usbPullAbortRef.current?.abort(); }, []);
+
+  async function pullDiffFromFc() {
+    if (!droneDetail || usbPullProgress) return;
+    if (!serialSupport.supported) {
+      notice(serialSupport.reason, true);
+      return;
+    }
+    const controller = new AbortController();
+    usbPullAbortRef.current = controller;
+    setUsbPullProgress({ stage: "selecting", bytes: 0, lines: 0 });
+    try {
+      const result = await pullBetaflightCli("diff all", {
+        signal: controller.signal,
+        onProgress: setUsbPullProgress,
+      });
+      if (!result) return;
+      const parsed = previewParseBetaflight(result.content);
+      const ver = parsed.bfVersion ? ` · BF ${parsed.bfVersion}` : "";
+      setBackupDraft({ content: result.content, label: `USB diff all${ver}` });
+      setBackupUploadOpen(true);
+      notice(`Pulled diff all (${(result.bytes / 1024).toFixed(1)} KB) from flight controller.`);
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    } finally {
+      usbPullAbortRef.current = null;
+      setUsbPullProgress(null);
+    }
+  }
 
   useEffect(() => {
     if (openAddDroneNonce) setDroneModal("new");
@@ -454,11 +489,34 @@ export function HangarView({
               <section className="detail-card bf-section">
                 <header className="panel-title">
                   <span><Terminal size={16} /> Betaflight Backups &amp; Fast FC Swap</span>
-                  <button className="btn primary compact" onClick={() => setBackupUploadOpen(true)}>
-                    <Plus size={14} /> Save CLI backup
-                  </button>
+                  <div className="panel-actions">
+                    {usbPullProgress ? (
+                      <button className="btn compact" onClick={() => usbPullAbortRef.current?.abort()}>
+                        <Loader2 size={14} className="spin" /> Cancel USB pull
+                      </button>
+                    ) : (
+                      <button
+                        className="btn compact"
+                        disabled={!serialSupport.supported || busy}
+                        title={serialSupport.supported ? "Plug in FC over USB and pull diff all directly" : serialSupport.reason}
+                        onClick={() => void pullDiffFromFc()}
+                      >
+                        <Usb size={14} /> Pull diff all (USB)
+                      </button>
+                    )}
+                    <button className="btn primary compact" onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
+                      <Plus size={14} /> Save CLI backup
+                    </button>
+                  </div>
                 </header>
                 <div className="panel-body">
+                  {usbPullProgress && (
+                    <div className="usb-live-status" role="status">
+                      <Loader2 size={16} className="spin" />
+                      <span>{usbStageText(usbPullProgress, "diff all")}</span>
+                      <button className="btn compact" onClick={() => usbPullAbortRef.current?.abort()}>Cancel</button>
+                    </div>
+                  )}
                   {goldenBackup ? (
                     <div className="golden-card">
                       <div className="golden-top">
@@ -501,10 +559,20 @@ export function HangarView({
                   ) : (
                     <div className="panel-empty compact-empty">
                       <div className="outline-icon"><Terminal size={20} /></div>
-                      <p>No Betaflight backup saved for this quad yet. Run <code>diff all</code> in Betaflight CLI and save it here so swapping a fried FC takes seconds.</p>
-                      <button className="btn primary compact" onClick={() => setBackupUploadOpen(true)}>
-                        <Plus size={14} /> Save first Betaflight backup
-                      </button>
+                      <p>No Betaflight backup saved for this quad yet. Pull <code>diff all</code> straight from your FC over USB or paste/upload a CLI file so swapping a fried FC takes seconds.</p>
+                      <div className="hero-actions">
+                        <button
+                          className="btn primary compact"
+                          disabled={!serialSupport.supported || Boolean(usbPullProgress) || busy}
+                          title={serialSupport.supported ? "Pull diff all directly over USB" : serialSupport.reason}
+                          onClick={() => void pullDiffFromFc()}
+                        >
+                          <Usb size={14} /> Pull diff all (USB)
+                        </button>
+                        <button className="btn compact" onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
+                          <Plus size={14} /> Paste or upload CLI
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -800,9 +868,13 @@ export function HangarView({
         droneId={droneDetail.id}
         droneName={droneDetail.name}
         defaultFc={droneDetail.specs.fc}
-        close={() => setBackupUploadOpen(false)}
+        expectedTarget={droneDetail.specs.fc_target}
+        initialContent={backupDraft?.content}
+        initialLabel={backupDraft?.label}
+        close={() => { setBackupUploadOpen(false); setBackupDraft(null); }}
         onSaved={async saved => {
           setBackupUploadOpen(false);
+          setBackupDraft(null);
           await onRefresh();
           await loadDroneDetail(droneDetail.id);
           notice(`Saved Betaflight backup "${saved.label}".`);
