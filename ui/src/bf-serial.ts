@@ -295,8 +295,14 @@ export async function pullBetaflightCli(
         await sleep(80, signal);
       }
 
-      if (readError && totalBytes === 0) {
+      if (readError) {
         throw readError;
+      }
+
+      // Silence, a timeout, or a disconnected port can leave a plausible-looking
+      // partial dump. Only the final CLI prompt proves the command finished.
+      if (!hasCliPrompt(buffer)) {
+        throw new Error(`Incomplete Betaflight output for "${command}". The flight controller did not return to its CLI prompt. Reconnect USB and try again.`);
       }
 
       const flushTail = decoder.decode();
