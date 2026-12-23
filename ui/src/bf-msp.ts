@@ -421,27 +421,26 @@ export class MspSession {
       const apiMajor = api.payload[1] ?? 0;
       const apiMinor = api.payload[2] ?? 0;
 
-      const [variantRes, versionRes, boardRes, nameRes, summaryRes] = await Promise.allSettled([
-        session.request(MSP_FC_VARIANT, undefined, 1500),
-        session.request(MSP_FC_VERSION, undefined, 1500),
-        session.request(MSP_BOARD_INFO, undefined, 1500),
-        session.request(MSP_NAME, undefined, 1500),
-        session.request(MSP_DATAFLASH_SUMMARY, undefined, 2000),
-      ]);
+      // The session has one response waiter, so serialize identity requests.
+      const variantRes = await session.request(MSP_FC_VARIANT, undefined, 1500).catch(() => null);
+      const versionRes = await session.request(MSP_FC_VERSION, undefined, 1500).catch(() => null);
+      const boardRes = await session.request(MSP_BOARD_INFO, undefined, 1500).catch(() => null);
+      const nameRes = await session.request(MSP_NAME, undefined, 1500).catch(() => null);
+      const summaryRes = await session.request(MSP_DATAFLASH_SUMMARY, undefined, 2000).catch(() => null);
 
-      if (summaryRes.status !== "fulfilled") {
+      if (!summaryRes) {
         throw new Error("Could not read Blackbox dataflash status from this flight controller.");
       }
 
-      const variant = variantRes.status === "fulfilled" ? decodeAscii(variantRes.value.payload) : "BTFL";
-      const fcVersion = versionRes.status === "fulfilled" && versionRes.value.payload.length >= 3
-        ? `${versionRes.value.payload[0]}.${versionRes.value.payload[1]}.${versionRes.value.payload[2]}`
+      const variant = variantRes ? decodeAscii(variantRes.payload) : "BTFL";
+      const fcVersion = versionRes && versionRes.payload.length >= 3
+        ? `${versionRes.payload[0]}.${versionRes.payload[1]}.${versionRes.payload[2]}`
         : "";
-      const { boardId, boardName } = boardRes.status === "fulfilled"
-        ? parseBoardInfo(boardRes.value.payload)
+      const { boardId, boardName } = boardRes
+        ? parseBoardInfo(boardRes.payload)
         : { boardId: "", boardName: "" };
-      const craftName = nameRes.status === "fulfilled" ? decodeAscii(nameRes.value.payload) : "";
-      const dataflash = parseDataflashSummary(summaryRes.value.payload);
+      const craftName = nameRes ? decodeAscii(nameRes.payload) : "";
+      const dataflash = parseDataflashSummary(summaryRes.payload);
 
       session.identity = {
         variant,
@@ -569,10 +568,16 @@ export class MspSession {
         }
       }
       if (!chunkData) throw friendlyMspError(lastErr);
-      if (chunkData.length === 0) break;
+      if (chunkData.length === 0) {
+        throw new Error(`Incomplete Blackbox download (${address} of ${totalBytes} bytes). FC flash was not erased.`);
+      }
+      if (!useLegacy && chunkData.length > ask) {
+        throw new Error("Flight controller returned more Blackbox bytes than requested.");
+      }
 
-      const copy = new Uint8Array(chunkData.length);
-      copy.set(chunkData);
+      // Legacy reads always return 128 bytes, including padding on the last block.
+      const copy = new Uint8Array(Math.min(chunkData.length, remaining));
+      copy.set(chunkData.subarray(0, copy.length));
       chunks.push(copy);
       address += copy.length;
 
@@ -589,8 +594,8 @@ export class MspSession {
     }
 
     const totalCollected = chunks.reduce((acc, item) => acc + item.length, 0);
-    if (totalCollected === 0) {
-      throw new Error("No Blackbox bytes were read from the flight controller.");
+    if (totalCollected !== totalBytes) {
+      throw new Error(`Incomplete Blackbox download (${totalCollected} of ${totalBytes} bytes). FC flash was not erased.`);
     }
     const combined = new Uint8Array(totalCollected);
     let writeAt = 0;
