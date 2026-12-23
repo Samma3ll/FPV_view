@@ -43,7 +43,7 @@ and select **Motion only** in project settings.
 
 - Projects, hangar fleet, Betaflight backups, consumables, uploads, proxies, and exports are persisted in the `fpv-view_workspace` Docker volume.
 - Local folder imports mount `FPV_IMPORT_DIR` (defaults to `./imports`) read-only into `/imports`.
-- SMB and NFS NAS shares configured in the UI are mounted read-only by default inside `app` and `worker` under `/mnt/nas/<share_id>` (using `cifs-utils` and `nfs-common` with `SYS_ADMIN`). SMB credentials are never returned by the API and are passed to `mount.cifs` via ephemeral `0600` files.
+- SMB and NFS NAS shares configured in the UI are mounted read-only by default inside `app` and `worker` under `/mnt/nas/<share_id>` (using `cifs-utils` and `nfs-common` with `SYS_ADMIN` for mounting and `DAC_READ_SEARCH` required by the SMB helper). SMB credentials are never returned by the API and are passed to `mount.cifs` via ephemeral `0600` files.
 
 ## Open from another device on the LAN
 

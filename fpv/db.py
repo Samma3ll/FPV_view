@@ -116,6 +116,32 @@ CREATE TABLE IF NOT EXISTS drone_consumables (
   consumable_id TEXT NOT NULL REFERENCES consumables(id) ON DELETE CASCADE,
   PRIMARY KEY (drone_id, consumable_id)
 );
+CREATE TABLE IF NOT EXISTS electronics (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'fc',
+  state TEXT NOT NULL DEFAULT 'good',
+  drone_id TEXT REFERENCES drones(id) ON DELETE SET NULL,
+  serial TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  purchase_url TEXT NOT NULL DEFAULT '',
+  cost REAL,
+  location TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL,
+  updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS electronics_drone ON electronics(drone_id);
+CREATE TABLE IF NOT EXISTS electronic_issues (
+  id TEXT PRIMARY KEY,
+  electronic_id TEXT NOT NULL REFERENCES electronics(id) ON DELETE CASCADE,
+  summary TEXT NOT NULL,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL,
+  resolved_at REAL
+);
+CREATE INDEX IF NOT EXISTS electronic_issues_item ON electronic_issues(electronic_id, created DESC);
 CREATE TABLE IF NOT EXISTS blackbox_logs (
   id TEXT PRIMARY KEY,
   drone_id TEXT NOT NULL REFERENCES drones(id) ON DELETE CASCADE,

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import time
 from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
@@ -133,13 +134,75 @@ def health():
     return {"status": "ok"}
 
 
+def project_summary(connection, row):
+    project_id = row["id"]
+    settings = public_settings(row["settings"])
+    media_stats = connection.execute(
+        """SELECT
+             COALESCE(SUM(CASE WHEN kind='video' THEN 1 ELSE 0 END), 0) AS video_count,
+             COALESCE(SUM(CASE WHEN kind='audio' THEN 1 ELSE 0 END), 0) AS audio_count,
+             COALESCE(SUM(size), 0) AS media_size,
+             MAX(created) AS last_media
+           FROM media WHERE project=?""",
+        (project_id,),
+    ).fetchone()
+    thumb_row = connection.execute(
+        "SELECT id FROM media WHERE project=? AND kind='video' AND thumb IS NOT NULL ORDER BY created ASC LIMIT 1",
+        (project_id,),
+    ).fetchone()
+    job_stats = connection.execute(
+        """SELECT
+             COALESCE(SUM(CASE WHEN state IN ('queued','running','cancelling') THEN 1 ELSE 0 END), 0) AS active_jobs,
+             COALESCE(SUM(CASE WHEN kind='render' AND state='done' THEN 1 ELSE 0 END), 0) AS output_count,
+             MAX(updated) AS last_job
+           FROM jobs WHERE project=?""",
+        (project_id,),
+    ).fetchone()
+    edits_summary = {}
+    clip_count = 0
+    last_edit = 0.0
+    for fmt in edit.FORMATS:
+        current = edit.current(connection, project_id, fmt)
+        clips = current["clips"]
+        edits_summary[fmt] = {
+            "version": current["version"],
+            "clip_count": len(clips),
+            "duration_us": sum(edit.duration(item) for item in clips),
+        }
+        clip_count += len(clips)
+        if current["version"] > 0 and current["created"] > last_edit:
+            last_edit = current["created"]
+    updated = max(
+        row["created"],
+        media_stats["last_media"] or 0.0,
+        last_edit,
+        job_stats["last_job"] or 0.0,
+    )
+    return {
+        "id": project_id,
+        "created": row["created"],
+        "updated": updated,
+        "settings": settings,
+        "video_count": media_stats["video_count"],
+        "audio_count": media_stats["audio_count"],
+        "media_size": media_stats["media_size"],
+        "clip_count": clip_count,
+        "edits": edits_summary,
+        "output_count": job_stats["output_count"],
+        "active_jobs": job_stats["active_jobs"],
+        "thumb": f'/api/media/{thumb_row["id"]}/thumb' if thumb_row else None,
+    }
+
+
 @app.get("/api/projects")
 def projects():
     with db() as connection:
-        return [
-            dict(row) | {"settings": public_settings(row["settings"])}
+        items = [
+            project_summary(connection, row)
             for row in connection.execute("SELECT * FROM projects ORDER BY created DESC")
         ]
+    items.sort(key=lambda item: (item["updated"], item["created"]), reverse=True)
+    return items
 
 
 def check_settings(connection, value, project):
@@ -170,6 +233,79 @@ def get_project(project: str):
     return snapshot(project)
 
 
+def _safe_unlink(path: Path, root: Path):
+    try:
+        resolved = path.resolve()
+        if resolved.is_relative_to(root) and resolved.is_file():
+            try:
+                resolved.chmod(0o666)
+            except OSError:
+                pass
+            resolved.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@app.delete("/api/projects/{project}")
+def delete_project(project: str):
+    with db(write=True) as connection:
+        one(connection, "projects", project)
+        running = connection.execute(
+            "SELECT COUNT(*) AS n FROM jobs WHERE project=? AND state IN ('running','cancelling')",
+            (project,),
+        ).fetchone()["n"]
+        if running:
+            raise HTTPException(409, "Wait for running jobs to finish or cancel them before deleting this project")
+        media_rows = [
+            dict(row)
+            for row in connection.execute("SELECT id, path, referenced FROM media WHERE project=?", (project,)).fetchall()
+        ]
+        upload_rows = [
+            row["id"]
+            for row in connection.execute("SELECT id FROM uploads WHERE project=?", (project,)).fetchall()
+        ]
+        render_rows = [
+            row["result"]
+            for row in connection.execute(
+                "SELECT result FROM jobs WHERE project=? AND kind='render' AND result IS NOT NULL",
+                (project,),
+            ).fetchall()
+        ]
+        media_ids = [row["id"] for row in media_rows]
+        if media_ids:
+            placeholders = ",".join("?" for _ in media_ids)
+            connection.execute(f"DELETE FROM finding_reviews WHERE media IN ({placeholders})", media_ids)
+            connection.execute(f"DELETE FROM marks WHERE media IN ({placeholders})", media_ids)
+            connection.execute(f"DELETE FROM media_analysis WHERE media IN ({placeholders})", media_ids)
+            connection.execute(f"DELETE FROM media_flight_events WHERE media IN ({placeholders})", media_ids)
+        connection.execute("DELETE FROM jobs WHERE project=?", (project,))
+        connection.execute("DELETE FROM uploads WHERE project=?", (project,))
+        connection.execute("DELETE FROM edits WHERE project=?", (project,))
+        connection.execute("DELETE FROM media WHERE project=?", (project,))
+        connection.execute("DELETE FROM projects WHERE id=?", (project,))
+
+    originals_root = (DATA / "originals").resolve()
+    cache_root = (DATA / "cache").resolve()
+    uploads_root = (DATA / "uploads").resolve()
+    outputs_root = (DATA / "outputs").resolve()
+    for row in media_rows:
+        if not row["referenced"] and row["path"]:
+            _safe_unlink(originals_root / row["path"], originals_root)
+        media_cache = (cache_root / row["id"]).resolve()
+        if media_cache.is_relative_to(cache_root) and media_cache.is_dir():
+            shutil.rmtree(media_cache, ignore_errors=True)
+    for upload_id in upload_rows:
+        _safe_unlink(uploads_root / upload_id, uploads_root)
+    for raw_result in render_rows:
+        try:
+            result = json.loads(raw_result)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(result, dict) and result.get("path"):
+            _safe_unlink(DATA / result["path"], outputs_root)
+    return {"deleted": project}
+
+
 @app.put("/api/projects/{project}/settings")
 def put_settings(project: str, value: edit.Settings):
     with db(write=True) as connection:
@@ -197,7 +333,10 @@ async def project_events(project: str, request: Request):
         previous = None
         last = 0.0
         while not await request.is_disconnected():
-            state = pack(await run_in_threadpool(snapshot, project))
+            try:
+                state = pack(await run_in_threadpool(snapshot, project))
+            except HTTPException:
+                break
             if state != previous:
                 yield f"data: {state}\n\n"
                 previous = state

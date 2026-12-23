@@ -1,6 +1,6 @@
 import {
-  AlertTriangle, Camera, Check, ClipboardCopy, Cpu, Download, Edit3, ExternalLink, FileCode2,
-  Loader2, Minus, Package, Plane, Plus, Search, ShieldCheck, Star, Terminal, Trash2, Usb, Wrench,
+  AlertTriangle, Camera, Check, CheckCircle2, CircuitBoard, ClipboardCopy, Cpu, Download, Edit3, ExternalLink, FileCode2,
+  Link2, Loader2, Minus, Package, Plane, Plus, Search, ShieldCheck, Star, Terminal, Trash2, Unlink, Usb, Wrench,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BackupUploadDialog, BackupViewerDialog, usbStageText } from "./betaflight";
@@ -10,11 +10,13 @@ import { Dialog } from "./dialogs";
 import { api } from "./model";
 import {
   backupTypeLabel, buildPortableCli, CONSUMABLE_CATEGORIES, CONSUMABLE_UNITS, copyToClipboard,
-  DRONE_CLASSES, emptySpecs, formatDate, formatDateTime, previewParseBetaflight, STATUS_META,
+  DRONE_CLASSES, ELECTRONIC_KINDS, ELECTRONIC_STATES, emptySpecs, formatDate, formatDateTime,
+  previewParseBetaflight, STATUS_META,
   type BetaflightBackup, type Consumable, type Drone, type DroneSpecs, type DroneStatus,
+  type Electronic, type ElectronicIssue, type ElectronicKind, type ElectronicState,
 } from "./hangar-model";
 
-type HangarTab = "fleet" | "consumables";
+type HangarTab = "fleet" | "electronics" | "consumables";
 
 type HangarProps = {
   section: HangarTab;
@@ -23,17 +25,20 @@ type HangarProps = {
   onSelectDrone: (droneId: string) => void;
   drones: Drone[];
   consumables: Consumable[];
+  electronics?: Electronic[];
   onRefresh: () => Promise<void>;
   notice: (text: string, error?: boolean) => void;
   openAddDroneNonce?: number;
   openAddConsumableNonce?: number;
+  openAddElectronicNonce?: number;
   inspectBackupId?: string;
   onClearInspectBackup?: () => void;
 };
 
 export function HangarView({
-  section, onSectionChange, selectedDroneId, onSelectDrone, drones, consumables,
-  onRefresh, notice, openAddDroneNonce, openAddConsumableNonce, inspectBackupId, onClearInspectBackup,
+  section, onSectionChange, selectedDroneId, onSelectDrone, drones, consumables, electronics = [],
+  onRefresh, notice, openAddDroneNonce, openAddConsumableNonce, openAddElectronicNonce,
+  inspectBackupId, onClearInspectBackup,
 }: HangarProps) {
   const [droneDetail, setDroneDetail] = useState<Drone | null>(null);
   const [fleetSearch, setFleetSearch] = useState("");
@@ -43,14 +48,23 @@ export function HangarView({
   const [consumableDrone, setConsumableDrone] = useState<string>("all");
   const [lowStockOnly, setLowStockOnly] = useState(false);
 
+  const [elecSearch, setElecSearch] = useState("");
+  const [elecKind, setElecKind] = useState<"all" | ElectronicKind>("all");
+  const [elecState, setElecState] = useState<"all" | ElectronicState>("all");
+  const [elecDrone, setElecDrone] = useState<string>("all");
+  const [elecAttentionOnly, setElecAttentionOnly] = useState(false);
+
   const [droneModal, setDroneModal] = useState<"new" | Drone | null>(null);
   const [consumableModal, setConsumableModal] = useState<"new" | Consumable | null>(null);
+  const [electronicModal, setElectronicModal] = useState<{ mode: "new"; defaultDroneId?: string } | Electronic | null>(null);
+  const [issueModal, setIssueModal] = useState<Electronic | null>(null);
   const [backupUploadOpen, setBackupUploadOpen] = useState(false);
   const [backupDraft, setBackupDraft] = useState<{ drone: Drone; content: string; label: string } | null>(null);
   const [usbPullProgress, setUsbPullProgress] = useState<UsbPullProgress | null>(null);
   const usbPullAbortRef = useRef<AbortController | null>(null);
   const [viewerBackupId, setViewerBackupId] = useState<string | null>(null);
   const [linkPartsOpen, setLinkPartsOpen] = useState(false);
+  const [linkElectronicsOpen, setLinkElectronicsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const serialSupport = useMemo(() => webSerialSupport(), []);
@@ -93,6 +107,10 @@ export function HangarView({
   useEffect(() => {
     if (openAddConsumableNonce) setConsumableModal("new");
   }, [openAddConsumableNonce]);
+
+  useEffect(() => {
+    if (openAddElectronicNonce) setElectronicModal({ mode: "new" });
+  }, [openAddElectronicNonce]);
 
   useEffect(() => {
     if (inspectBackupId) {
@@ -150,11 +168,42 @@ export function HangarView({
   const totalValue = useMemo(() => consumables.reduce((sum, c) => sum + (c.unit_cost ?? 0) * c.quantity, 0), [consumables]);
   const droneNameById = useMemo(() => new Map(drones.map(d => [d.id, d.name])), [drones]);
 
+  const elecAttentionCount = useMemo(
+    () => electronics.filter(e => e.state !== "good" || e.open_issue_count > 0).length,
+    [electronics],
+  );
+  const elecInstalledCount = useMemo(() => electronics.filter(e => Boolean(e.drone_id)).length, [electronics]);
+  const elecTotalValue = useMemo(() => electronics.reduce((sum, e) => sum + (e.cost ?? 0), 0), [electronics]);
+
+  const filteredElectronics = useMemo(() => {
+    const q = elecSearch.trim().toLowerCase();
+    return electronics.filter(item => {
+      if (elecKind !== "all" && item.kind !== elecKind) return false;
+      if (elecState !== "all" && item.state !== elecState) return false;
+      if (elecDrone === "unassigned" && item.drone_id) return false;
+      if (elecDrone !== "all" && elecDrone !== "unassigned" && item.drone_id !== elecDrone) return false;
+      if (elecAttentionOnly && item.state === "good" && item.open_issue_count === 0) return false;
+      if (!q) return true;
+      const issueText = item.issues.map(i => i.summary).join(" ");
+      const haystack = [
+        item.name, item.serial, item.spec, item.vendor, item.location, item.notes,
+        item.drone_name ?? "", ELECTRONIC_KINDS[item.kind]?.label ?? item.kind, issueText,
+      ].join(" ").toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [electronics, elecSearch, elecKind, elecState, elecDrone, elecAttentionOnly]);
+
   const linkedConsumables = useMemo(() => {
     if (!droneDetail) return [];
     const set = new Set(droneDetail.consumable_ids);
     return consumables.filter(c => set.has(c.id));
   }, [droneDetail, consumables]);
+
+  const linkedElectronics = useMemo(() => {
+    if (!droneDetail) return [];
+    if (droneDetail.electronics) return droneDetail.electronics;
+    return electronics.filter(e => e.drone_id === droneDetail.id);
+  }, [droneDetail, electronics]);
 
   async function quickCopyBackup(backup: BetaflightBackup, mode: "full" | "portable") {
     try {
@@ -276,6 +325,68 @@ export function HangarView({
     }
   }
 
+  async function quickElectronicState(piece: Electronic, state: ElectronicState) {
+    if (piece.state === state) return;
+    try {
+      await api<Electronic>(`/api/hangar/electronics/${piece.id}`, "PATCH", { state });
+      await onRefresh();
+      if (droneDetail) await loadDroneDetail(droneDetail.id);
+      notice(`${piece.name} marked as ${ELECTRONIC_STATES[state].label}.`);
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    }
+  }
+
+  async function quickElectronicDrone(piece: Electronic, droneId: string | null) {
+    if ((piece.drone_id ?? null) === droneId) return;
+    try {
+      await api<Electronic>(`/api/hangar/electronics/${piece.id}`, "PATCH", { drone_id: droneId });
+      await onRefresh();
+      if (droneDetail) await loadDroneDetail(droneDetail.id);
+      notice(droneId
+        ? `${piece.name} linked to ${droneNameById.get(droneId) ?? "drone"}.`
+        : `${piece.name} unlinked (now Spare / Unassigned).`);
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    }
+  }
+
+  async function toggleElectronicIssue(piece: Electronic, issue: ElectronicIssue) {
+    try {
+      await api<Electronic>(`/api/hangar/electronics/${piece.id}/issues/${issue.id}`, "PATCH", {
+        resolved: !issue.resolved,
+      });
+      await onRefresh();
+      if (droneDetail) await loadDroneDetail(droneDetail.id);
+      notice(issue.resolved ? "Problem reopened." : "Problem marked resolved.");
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    }
+  }
+
+  async function deleteElectronicIssue(piece: Electronic, issue: ElectronicIssue) {
+    try {
+      await api<Electronic>(`/api/hangar/electronics/${piece.id}/issues/${issue.id}`, "DELETE");
+      await onRefresh();
+      if (droneDetail) await loadDroneDetail(droneDetail.id);
+      notice("Problem entry removed.");
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    }
+  }
+
+  async function deleteElectronic(piece: Electronic) {
+    if (!window.confirm(`Delete "${piece.name}" and its problem log from tracked electronics?`)) return;
+    try {
+      await api(`/api/hangar/electronics/${piece.id}`, "DELETE");
+      await onRefresh();
+      if (droneDetail) await loadDroneDetail(droneDetail.id);
+      notice(`${piece.name} deleted.`);
+    } catch (reason) {
+      notice(reason instanceof Error ? reason.message : String(reason), true);
+    }
+  }
+
   async function pinBackup(backup: BetaflightBackup) {
     try {
       await api(`/api/hangar/backups/${backup.id}`, "PATCH", { is_primary: true });
@@ -304,6 +415,15 @@ export function HangarView({
         </button>
         <button
           role="tab"
+          aria-selected={section === "electronics"}
+          className={section === "electronics" ? "active" : ""}
+          onClick={() => onSectionChange("electronics")}
+        >
+          <CircuitBoard size={15} /> Electronics <small>{electronics.length}</small>
+          {elecAttentionCount > 0 && <span className="alert-dot" title={`${elecAttentionCount} need attention`} />}
+        </button>
+        <button
+          role="tab"
           aria-selected={section === "consumables"}
           className={section === "consumables" ? "active" : ""}
           onClick={() => onSectionChange("consumables")}
@@ -324,6 +444,10 @@ export function HangarView({
               <Plus size={15} /> Add drone
             </button>
           </>
+        ) : section === "electronics" ? (
+          <button className="btn primary" onClick={() => setElectronicModal({ mode: "new" })}>
+            <Plus size={15} /> Add electronic piece
+          </button>
         ) : (
           <button className="btn primary" onClick={() => setConsumableModal("new")}>
             <Plus size={15} /> Add consumable
@@ -391,6 +515,11 @@ export function HangarView({
                     <span className={drone.backup_count > 0 ? "ok-meta" : "warn-meta"}>
                       <Terminal size={12} /> {drone.backup_count > 0 ? `${drone.backup_count} BF backup${drone.backup_count === 1 ? "" : "s"}` : "No backup"}
                     </span>
+                    {(drone.electronic_issue_count ?? 0) > 0 && (
+                      <span className="warn-meta">
+                        <AlertTriangle size={12} /> {drone.electronic_issue_count} part issue{drone.electronic_issue_count === 1 ? "" : "s"}
+                      </span>
+                    )}
                     <span>{drone.flights} flights</span>
                   </div>
                 </div>
@@ -632,6 +761,96 @@ export function HangarView({
                 notice={notice}
               />
 
+              {/* Installed Electronics (tracked per piece) */}
+              <section className="detail-card">
+                <header className="panel-title">
+                  <span><CircuitBoard size={16} /> Installed Electronics ({linkedElectronics.length})</span>
+                  <div className="panel-actions">
+                    <button className="btn compact" onClick={() => setLinkElectronicsOpen(true)}>
+                      <Link2 size={13} /> Link existing
+                    </button>
+                    <button className="btn compact" onClick={() => setElectronicModal({ mode: "new", defaultDroneId: droneDetail.id })}>
+                      <Plus size={13} /> Add piece
+                    </button>
+                  </div>
+                </header>
+                <div className="panel-body">
+                  {linkedElectronics.length === 0 ? (
+                    <div className="panel-empty compact-empty">
+                      <p>Track each individual FC, VTX, camera, ESC, or receiver installed on this quad so you can log hardware issues and swap pieces cleanly.</p>
+                      <div className="hero-actions">
+                        {electronics.length > 0 && (
+                          <button className="btn compact" onClick={() => setLinkElectronicsOpen(true)}>
+                            <Link2 size={13} /> Link existing electronics
+                          </button>
+                        )}
+                        <button className="btn primary compact" onClick={() => setElectronicModal({ mode: "new", defaultDroneId: droneDetail.id })}>
+                          <Plus size={13} /> Add electronic piece
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="stack-list">
+                      {linkedElectronics.map(piece => {
+                        const stateMeta = ELECTRONIC_STATES[piece.state];
+                        const openIssues = piece.issues.filter(i => !i.resolved);
+                        return <div className="elec-drone-row" key={piece.id}>
+                          <div className="elec-drone-main">
+                            <div className="dash-row-copy">
+                              <div className="row-title-line">
+                                <span className="mono-chip">{ELECTRONIC_KINDS[piece.kind].short}</span>
+                                <strong>{piece.name}</strong>
+                                {piece.serial && <span className="mono-chip">{piece.serial}</span>}
+                                <span className={`pill pill-${stateMeta.tone}`}>{stateMeta.label}</span>
+                              </div>
+                              <small>
+                                {ELECTRONIC_KINDS[piece.kind].label}
+                                {piece.spec ? <><i></i>{piece.spec}</> : null}
+                                {piece.notes ? <><i></i>{piece.notes}</> : null}
+                              </small>
+                            </div>
+                            <div className="elec-row-actions">
+                              <select
+                                aria-label={`State for ${piece.name}`}
+                                className="status-select compact-select"
+                                value={piece.state}
+                                onChange={event => void quickElectronicState(piece, event.target.value as ElectronicState)}
+                              >
+                                {(Object.keys(ELECTRONIC_STATES) as ElectronicState[]).map(key => (
+                                  <option key={key} value={key}>{ELECTRONIC_STATES[key].label}</option>
+                                ))}
+                              </select>
+                              <button className="btn compact" title="Log a problem with this piece" onClick={() => setIssueModal(piece)}>
+                                <AlertTriangle size={13} /> Log problem
+                              </button>
+                              <button className="icon-btn" title="Edit piece" aria-label={`Edit ${piece.name}`} onClick={() => setElectronicModal(piece)}>
+                                <Edit3 size={14} />
+                              </button>
+                              <button className="icon-btn" title="Unlink from drone (keep as spare)" aria-label={`Unlink ${piece.name}`} onClick={() => void quickElectronicDrone(piece, null)}>
+                                <Unlink size={14} />
+                              </button>
+                            </div>
+                          </div>
+                          {openIssues.length > 0 && (
+                            <ul className="issue-list inline-issues">
+                              {openIssues.map(issue => (
+                                <li key={issue.id} className="issue-item">
+                                  <button className="icon-btn issue-check" title="Mark resolved" aria-label="Mark problem resolved" onClick={() => void toggleElectronicIssue(piece, issue)}>
+                                    <CheckCircle2 size={14} />
+                                  </button>
+                                  <span className="issue-text">{issue.summary}</span>
+                                  <small>{formatDate(issue.created)}</small>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>;
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+
               <div className="detail-two-col">
                 {/* Hardware Build Sheet */}
                 <section className="detail-card">
@@ -706,6 +925,202 @@ export function HangarView({
             </div>
           )}
         </section>
+      </main>
+    ) : section === "electronics" ? (
+      /* INDIVIDUAL ELECTRONICS INVENTORY VIEW */
+      <main className="page-scroll">
+        <div className="page-container">
+          <section className="kpi-grid">
+            <div className="kpi-card static">
+              <div className="kpi-head"><span>Tracked pieces</span><CircuitBoard size={16} /></div>
+              <strong className="kpi-value">{electronics.length}</strong>
+              <small>Individual FCs, VTXs, cameras &amp; boards</small>
+            </div>
+            <div className="kpi-card static">
+              <div className="kpi-head"><span>Installed vs spare</span><Link2 size={16} /></div>
+              <strong className="kpi-value">{elecInstalledCount}<span> / {electronics.length - elecInstalledCount}</span></strong>
+              <small>{elecInstalledCount} on quads · {electronics.length - elecInstalledCount} unassigned spares</small>
+            </div>
+            <button className={`kpi-card${elecAttentionOnly ? " active-kpi" : ""}`} onClick={() => setElecAttentionOnly(old => !old)}>
+              <div className="kpi-head"><span>Issues / needs repair</span><AlertTriangle size={16} /></div>
+              <strong className={`kpi-value${elecAttentionCount > 0 ? " warn-text" : ""}`}>{elecAttentionCount}</strong>
+              <small>{elecAttentionOnly ? "Showing flagged pieces · click to clear" : "Click to filter parts with problems"}</small>
+            </button>
+            <div className="kpi-card static">
+              <div className="kpi-head"><span>Est. hardware value</span><Wrench size={16} /></div>
+              <strong className="kpi-value">{elecTotalValue > 0 ? `$${elecTotalValue.toFixed(0)}` : "—"}</strong>
+              <small>{elecTotalValue > 0 ? "Based on optional purchase cost" : "Add piece costs to track hardware value"}</small>
+            </div>
+          </section>
+
+          <section className="inventory-toolbar electronics-toolbar">
+            <div className="search-field">
+              <Search size={15} />
+              <input
+                placeholder="Search FC, VTX, camera, serial, problem notes…"
+                value={elecSearch}
+                onChange={event => setElecSearch(event.target.value)}
+              />
+            </div>
+            <select aria-label="Filter by drone assignment" value={elecDrone} onChange={event => setElecDrone(event.target.value)}>
+              <option value="all">All assignments</option>
+              <option value="unassigned">Unassigned / Spare</option>
+              {drones.map(drone => <option key={drone.id} value={drone.id}>{drone.name}</option>)}
+            </select>
+            <select aria-label="Filter by state" value={elecState} onChange={event => setElecState(event.target.value as "all" | ElectronicState)}>
+              <option value="all">All states</option>
+              {(Object.keys(ELECTRONIC_STATES) as ElectronicState[]).map(key => (
+                <option key={key} value={key}>{ELECTRONIC_STATES[key].label}</option>
+              ))}
+            </select>
+          </section>
+
+          <div className="filter-pills category-bar">
+            <button className={`filter-pill${elecKind === "all" ? " active" : ""}`} onClick={() => setElecKind("all")}>
+              All ({electronics.length})
+            </button>
+            {(Object.keys(ELECTRONIC_KINDS) as ElectronicKind[]).map(kind => {
+              const count = electronics.filter(e => e.kind === kind).length;
+              return <button
+                key={kind}
+                className={`filter-pill${elecKind === kind ? " active" : ""}`}
+                onClick={() => setElecKind(kind)}
+              >
+                {ELECTRONIC_KINDS[kind].label}{count > 0 ? ` (${count})` : ""}
+              </button>;
+            })}
+          </div>
+
+          {filteredElectronics.length === 0 ? (
+            <div className="dashboard-panel">
+              <div className="panel-empty">
+                <div className="outline-icon"><CircuitBoard size={24} /></div>
+                <p>{electronics.length === 0 ? "Track every individual FC, VTX, camera, ESC, and receiver with its health state, linked drone, and problem log." : "No electronic pieces match your current filter."}</p>
+                {electronics.length === 0 && (
+                  <button className="btn primary" onClick={() => setElectronicModal({ mode: "new" })}><Plus size={15} /> Add first piece</button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="consumables-grid">
+              {filteredElectronics.map(piece => {
+                const stateMeta = ELECTRONIC_STATES[piece.state];
+                const cardTone = piece.state === "faulty" ? "danger" : (piece.state === "issue" || piece.open_issue_count > 0) ? "warn" : "ready";
+                return <article className={`consumable-card electronic-card tone-${cardTone}`} key={piece.id}>
+                  <div className="consumable-top">
+                    <div>
+                      <div className="row-title-line">
+                        <span className="mono-chip">{ELECTRONIC_KINDS[piece.kind].label}</span>
+                        {piece.serial && <span className="mono-chip">{piece.serial}</span>}
+                      </div>
+                      <h3>{piece.name}</h3>
+                      {piece.spec && <small className="consumable-spec">{piece.spec}</small>}
+                    </div>
+                    <span className={`pill pill-${stateMeta.tone}`}>{stateMeta.label}</span>
+                  </div>
+
+                  <div className="elec-assignment">
+                    <label>
+                      <span>Linked drone</span>
+                      <select
+                        aria-label={`Linked drone for ${piece.name}`}
+                        value={piece.drone_id ?? ""}
+                        onChange={event => void quickElectronicDrone(piece, event.target.value || null)}
+                      >
+                        <option value="">Unassigned / Spare</option>
+                        {drones.map(drone => <option key={drone.id} value={drone.id}>{drone.name}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>State</span>
+                      <select
+                        aria-label={`State for ${piece.name}`}
+                        value={piece.state}
+                        onChange={event => void quickElectronicState(piece, event.target.value as ElectronicState)}
+                      >
+                        {(Object.keys(ELECTRONIC_STATES) as ElectronicState[]).map(key => (
+                          <option key={key} value={key}>{ELECTRONIC_STATES[key].label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {piece.drone_id && piece.drone_name && (
+                    <div>
+                      <button
+                        className="text-button link-subtle"
+                        onClick={() => { onSelectDrone(piece.drone_id!); onSectionChange("fleet"); }}
+                      >
+                        Installed on {piece.drone_name} →
+                      </button>
+                    </div>
+                  )}
+
+                  {(piece.location || piece.vendor || piece.cost !== null) && (
+                    <div className="consumable-meta">
+                      {piece.location && <span>Location: {piece.location}</span>}
+                      {piece.vendor && <span>Vendor: {piece.vendor}</span>}
+                      {piece.cost !== null && <span>${piece.cost.toFixed(2)}</span>}
+                    </div>
+                  )}
+
+                  {piece.notes && <p className="hint consumable-notes">{piece.notes}</p>}
+
+                  {piece.issues.length > 0 && (
+                    <div className="elec-issues-box">
+                      <div className="subhead">Problem log ({piece.open_issue_count} open)</div>
+                      <ul className="issue-list">
+                        {piece.issues.map(issue => (
+                          <li key={issue.id} className={`issue-item${issue.resolved ? " resolved" : ""}`}>
+                            <button
+                              className="icon-btn issue-check"
+                              title={issue.resolved ? "Reopen problem" : "Mark resolved"}
+                              aria-label={issue.resolved ? "Reopen problem" : "Mark resolved"}
+                              onClick={() => void toggleElectronicIssue(piece, issue)}
+                            >
+                              <CheckCircle2 size={14} />
+                            </button>
+                            <div className="issue-copy">
+                              <span className="issue-text">{issue.summary}</span>
+                              <small>{formatDate(issue.created)}{issue.resolved && issue.resolved_at ? ` · resolved ${formatDate(issue.resolved_at)}` : ""}</small>
+                            </div>
+                            <button
+                              className="icon-btn danger"
+                              title="Delete problem entry"
+                              aria-label="Delete problem entry"
+                              onClick={() => void deleteElectronicIssue(piece, issue)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <footer className="consumable-foot">
+                    <button className="btn compact" onClick={() => setIssueModal(piece)}>
+                      <AlertTriangle size={13} /> Log problem
+                    </button>
+                    <div className="consumable-actions">
+                      {piece.purchase_url && (
+                        <a className="icon-btn" href={piece.purchase_url} target="_blank" rel="noreferrer" title="Open product link" aria-label="Open product link">
+                          <ExternalLink size={15} />
+                        </a>
+                      )}
+                      <button className="icon-btn" title="Edit piece" aria-label={`Edit ${piece.name}`} onClick={() => setElectronicModal(piece)}>
+                        <Edit3 size={15} />
+                      </button>
+                      <button className="icon-btn danger" title="Delete piece" aria-label={`Delete ${piece.name}`} onClick={() => void deleteElectronic(piece)}>
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </footer>
+                </article>;
+              })}
+            </div>
+          )}
+        </div>
       </main>
     ) : (
       /* CONSUMABLES INVENTORY VIEW */
@@ -852,11 +1267,16 @@ export function HangarView({
         initial={droneModal === "new" ? undefined : droneModal}
         close={() => setDroneModal(null)}
         onSaved={async saved => {
+          const isNew = droneModal === "new";
           setDroneModal(null);
           await onRefresh();
           onSelectDrone(saved.id);
           setDroneDetail(saved);
-          notice(droneModal === "new" ? `${saved.name} added to hangar.` : `${saved.name} updated.`);
+          notice(
+            isNew
+              ? `${saved.name} added with individual FC & camera electronics and linked motor consumable.`
+              : `${saved.name} updated.`
+          );
         }}
       />
     )}
@@ -871,6 +1291,50 @@ export function HangarView({
           await onRefresh();
           if (droneDetail) await loadDroneDetail(droneDetail.id);
           notice(consumableModal === "new" ? `${saved.name} added to inventory.` : `${saved.name} updated.`);
+        }}
+      />
+    )}
+
+    {electronicModal && (
+      <ElectronicDialog
+        initial={"mode" in electronicModal ? undefined : electronicModal}
+        defaultDroneId={"mode" in electronicModal ? electronicModal.defaultDroneId : undefined}
+        drones={drones}
+        close={() => setElectronicModal(null)}
+        onSaved={async saved => {
+          const isNew = "mode" in electronicModal;
+          setElectronicModal(null);
+          await onRefresh();
+          if (droneDetail) await loadDroneDetail(droneDetail.id);
+          notice(isNew ? `${saved.name} added to tracked electronics.` : `${saved.name} updated.`);
+        }}
+      />
+    )}
+
+    {issueModal && (
+      <LogIssueDialog
+        piece={issueModal}
+        close={() => setIssueModal(null)}
+        onSaved={async updated => {
+          setIssueModal(null);
+          await onRefresh();
+          if (droneDetail) await loadDroneDetail(droneDetail.id);
+          notice(`Logged problem on ${updated.name}.`);
+        }}
+      />
+    )}
+
+    {linkElectronicsOpen && droneDetail && (
+      <LinkElectronicsDialog
+        drone={droneDetail}
+        electronics={electronics}
+        close={() => setLinkElectronicsOpen(false)}
+        onSave={async ids => {
+          await api(`/api/hangar/drones/${droneDetail.id}/electronics`, "PUT", { electronic_ids: ids });
+          setLinkElectronicsOpen(false);
+          await onRefresh();
+          await loadDroneDetail(droneDetail.id);
+          notice("Linked electronics updated.");
         }}
       />
     )}
@@ -993,6 +1457,11 @@ function DroneDialog({
       </div>
 
       <div className="subhead">Build components</div>
+      {!initial && (
+        <p className="hint">
+          Flight controller &amp; camera (plus VTX if filled) will be added as individual tracked electronics, and motors as a linked bulk consumable.
+        </p>
+      )}
       <div className="field-pair">
         <label>Frame<input maxLength={120} placeholder="e.g. ImpulseRC Apex Evo 5" value={specs.frame} onChange={e => updateSpec("frame", e.target.value)} /></label>
         <label>Flight Controller<input maxLength={120} placeholder="e.g. SpeedyBee F7 V3" value={specs.fc} onChange={e => updateSpec("fc", e.target.value)} /></label>
@@ -1157,6 +1626,203 @@ function LinkConsumablesDialog({
               </span>
             </label>
           ))}
+        </div>
+      )}
+      <footer className="dialog-actions">
+        <button type="button" className="btn" onClick={close}>Cancel</button>
+        <button className="btn primary" disabled={saving}>Save links</button>
+      </footer>
+    </form>
+  </Dialog>;
+}
+
+function ElectronicDialog({
+  initial, defaultDroneId, drones, close, onSaved,
+}: {
+  initial?: Electronic;
+  defaultDroneId?: string;
+  drones: Drone[];
+  close: () => void;
+  onSaved: (piece: Electronic) => Promise<void>;
+}) {
+  const [name, setName] = useState(initial?.name ?? "");
+  const [kind, setKind] = useState<ElectronicKind>(initial?.kind ?? "fc");
+  const [state, setState] = useState<ElectronicState>(initial?.state ?? "good");
+  const [droneId, setDroneId] = useState<string>(initial?.drone_id ?? defaultDroneId ?? "");
+  const [serial, setSerial] = useState(initial?.serial ?? "");
+  const [spec, setSpec] = useState(initial?.spec ?? "");
+  const [vendor, setVendor] = useState(initial?.vendor ?? "");
+  const [cost, setCost] = useState(initial?.cost !== null && initial?.cost !== undefined ? String(initial.cost) : "");
+  const [purchaseUrl, setPurchaseUrl] = useState(initial?.purchase_url ?? "");
+  const [location, setLocation] = useState(initial?.location ?? "");
+  const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  return <Dialog title={initial ? `Edit ${initial.name}` : "Add tracked electronic piece"} close={close} wide>
+    <form className="dialog-form" onSubmit={async event => {
+      event.preventDefault();
+      setSaving(true);
+      setError("");
+      try {
+        const payload = {
+          name,
+          kind,
+          state,
+          drone_id: droneId || null,
+          serial,
+          spec,
+          vendor,
+          purchase_url: purchaseUrl,
+          cost: cost.trim() ? Number(cost) : null,
+          location,
+          notes,
+        };
+        const saved = initial
+          ? await api<Electronic>(`/api/hangar/electronics/${initial.id}`, "PUT", payload)
+          : await api<Electronic>("/api/hangar/electronics", "POST", payload);
+        await onSaved(saved);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        setSaving(false);
+      }
+    }}>
+      <div className="field-pair">
+        <label>Part name / model<input autoFocus required maxLength={120} placeholder="e.g. SpeedyBee F7 V3 / DJI O3 Air Unit" value={name} onChange={e => setName(e.target.value)} /></label>
+        <label>Type<select value={kind} onChange={e => setKind(e.target.value as ElectronicKind)}>
+          {(Object.keys(ELECTRONIC_KINDS) as ElectronicKind[]).map(key => (
+            <option key={key} value={key}>{ELECTRONIC_KINDS[key].label}</option>
+          ))}
+        </select></label>
+      </div>
+      <div className="field-trio">
+        <label>State<select value={state} onChange={e => setState(e.target.value as ElectronicState)}>
+          {(Object.keys(ELECTRONIC_STATES) as ElectronicState[]).map(key => (
+            <option key={key} value={key}>{ELECTRONIC_STATES[key].label}</option>
+          ))}
+        </select></label>
+        <label>Linked drone<select value={droneId} onChange={e => setDroneId(e.target.value)}>
+          <option value="">Unassigned / Spare</option>
+          {drones.map(drone => <option key={drone.id} value={drone.id}>{drone.name}</option>)}
+        </select></label>
+        <label>Unit tag / serial<input maxLength={64} placeholder="e.g. FC-01 / #2" value={serial} onChange={e => setSerial(e.target.value)} /></label>
+      </div>
+      <div className="field-pair">
+        <label>Spec / board target<input maxLength={160} placeholder="e.g. SPEEDYBEEF7V3 / 50A BLHeli_32 / 1W" value={spec} onChange={e => setSpec(e.target.value)} /></label>
+        <label>Bench / storage location<input maxLength={120} placeholder="e.g. Bench Drawer 1 (when spare)" value={location} onChange={e => setLocation(e.target.value)} /></label>
+      </div>
+      <div className="field-trio">
+        <label>Vendor<input maxLength={120} placeholder="e.g. GetFPV / Pyrodrone" value={vendor} onChange={e => setVendor(e.target.value)} /></label>
+        <label>Cost (optional)<input type="number" min={0} step="0.01" placeholder="e.g. 54.99" value={cost} onChange={e => setCost(e.target.value)} /></label>
+        <label>Product URL (optional)<input type="url" maxLength={500} placeholder="https://..." value={purchaseUrl} onChange={e => setPurchaseUrl(e.target.value)} /></label>
+      </div>
+      <label>Notes<textarea rows={2} maxLength={2000} placeholder="Firmware version, UART wiring, repair history, conformal coating…" value={notes} onChange={e => setNotes(e.target.value)} /></label>
+
+      {error && <p role="alert" className="error">{error}</p>}
+      <footer className="dialog-actions">
+        <button type="button" className="btn" onClick={close}>Cancel</button>
+        <button className="btn primary" disabled={saving}>{initial ? "Save changes" : "Add piece"}</button>
+      </footer>
+    </form>
+  </Dialog>;
+}
+
+function LogIssueDialog({
+  piece, close, onSaved,
+}: {
+  piece: Electronic;
+  close: () => void;
+  onSaved: (updated: Electronic) => Promise<void>;
+}) {
+  const [summary, setSummary] = useState("");
+  const [state, setState] = useState<ElectronicState>(piece.state === "good" ? "issue" : piece.state);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  return <Dialog title={`Log problem · ${piece.name}`} close={close}>
+    <form className="dialog-form" onSubmit={async event => {
+      event.preventDefault();
+      setSaving(true);
+      setError("");
+      try {
+        const updated = await api<Electronic>(`/api/hangar/electronics/${piece.id}/issues`, "POST", {
+          summary,
+          state,
+        });
+        await onSaved(updated);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        setSaving(false);
+      }
+    }}>
+      <p className="hint">
+        {ELECTRONIC_KINDS[piece.kind].label}
+        {piece.serial ? ` · ${piece.serial}` : ""}
+        {piece.drone_name ? ` · Installed on ${piece.drone_name}` : " · Unassigned / Spare"}
+      </p>
+      <label>Problem description
+        <textarea autoFocus required rows={3} maxLength={500} placeholder="e.g. TX3 pad lifted during rebuild, 5V BEC brownout on punchout, intermittent OSD…" value={summary} onChange={e => setSummary(e.target.value)} />
+      </label>
+      <label>Set piece state
+        <select value={state} onChange={e => setState(e.target.value as ElectronicState)}>
+          {(Object.keys(ELECTRONIC_STATES) as ElectronicState[]).map(key => (
+            <option key={key} value={key}>{ELECTRONIC_STATES[key].label}</option>
+          ))}
+        </select>
+      </label>
+      {error && <p role="alert" className="error">{error}</p>}
+      <footer className="dialog-actions">
+        <button type="button" className="btn" onClick={close}>Cancel</button>
+        <button className="btn primary" disabled={saving}>Log problem</button>
+      </footer>
+    </form>
+  </Dialog>;
+}
+
+function LinkElectronicsDialog({
+  drone, electronics, close, onSave,
+}: {
+  drone: Drone;
+  electronics: Electronic[];
+  close: () => void;
+  onSave: (ids: string[]) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<string[]>(
+    electronics.filter(e => e.drone_id === drone.id).map(e => e.id),
+  );
+  const [saving, setSaving] = useState(false);
+
+  function toggle(id: string) {
+    setSelected(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]);
+  }
+
+  return <Dialog title={`Link electronics · ${drone.name}`} close={close}>
+    <form className="dialog-form" onSubmit={async event => {
+      event.preventDefault();
+      setSaving(true);
+      try { await onSave(selected); } finally { setSaving(false); }
+    }}>
+      {electronics.length === 0 ? (
+        <p className="hint">No tracked electronics yet. Add an FC, VTX, or camera piece first.</p>
+      ) : (
+        <div className="link-list">
+          {electronics.map(piece => {
+            const onOther = piece.drone_id && piece.drone_id !== drone.id;
+            const stateMeta = ELECTRONIC_STATES[piece.state];
+            return <label key={piece.id} className="check link-row">
+              <input type="checkbox" checked={selected.includes(piece.id)} onChange={() => toggle(piece.id)} />
+              <span>
+                <strong>
+                  {piece.name}
+                  {piece.serial ? ` (${piece.serial})` : ""}
+                </strong>
+                <small>
+                  {ELECTRONIC_KINDS[piece.kind].label} · {stateMeta.label}
+                  {onOther ? ` · moves from ${piece.drone_name ?? "another drone"}` : piece.drone_id === drone.id ? " · currently installed" : " · spare"}
+                </small>
+              </span>
+            </label>;
+          })}
         </div>
       )}
       <footer className="dialog-actions">

@@ -28,6 +28,8 @@ const modules = {
   './hangar-model': {
     previewParseBetaflight: () => ({}),
     STATUS_META: Object.fromEntries(['ready', 'maintenance', 'grounded', 'retired'].map(key => [key, { tone: key, short: key, label: key }])),
+    ELECTRONIC_KINDS: Object.fromEntries(['fc', 'vtx', 'camera', 'esc', 'receiver', 'gps', 'other'].map(key => [key, { label: key, short: key }])),
+    ELECTRONIC_STATES: Object.fromEntries(['good', 'issue', 'faulty', 'retired'].map(key => [key, { label: key, short: key, tone: 'ready' }])),
     DRONE_CLASSES: [], CONSUMABLE_CATEGORIES: [], CONSUMABLE_UNITS: [],
   },
 };

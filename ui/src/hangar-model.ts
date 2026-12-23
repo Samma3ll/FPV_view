@@ -3,6 +3,8 @@ export type BackupType = "diff_all" | "diff" | "dump_all" | "dump" | "custom";
 
 export const DRONE_CLASSES = [
   '5" Freestyle',
+  '3.5" Freestyle',
+  '2.5" Freestyle',
   '3.5" Sub-250',
   '3" Cinewhoop',
   "Tinywhoop",
@@ -25,6 +27,26 @@ export const CONSUMABLE_CATEGORIES = [
 ] as const;
 
 export const CONSUMABLE_UNITS = ["pcs", "sets", "pairs", "packs", "rolls", "bottles"] as const;
+
+export type ElectronicKind = "fc" | "vtx" | "camera" | "esc" | "receiver" | "gps" | "other";
+export type ElectronicState = "good" | "issue" | "faulty" | "retired";
+
+export const ELECTRONIC_KINDS: Record<ElectronicKind, { label: string; short: string }> = {
+  fc: { label: "Flight Controller", short: "FC" },
+  vtx: { label: "VTX / Video", short: "VTX" },
+  camera: { label: "Camera", short: "Cam" },
+  esc: { label: "ESC", short: "ESC" },
+  receiver: { label: "Receiver", short: "RX" },
+  gps: { label: "GPS", short: "GPS" },
+  other: { label: "Other", short: "Other" },
+};
+
+export const ELECTRONIC_STATES: Record<ElectronicState, { label: string; short: string; tone: "ready" | "warn" | "danger" | "muted" }> = {
+  good: { label: "Working", short: "Working", tone: "ready" },
+  issue: { label: "Has Issue", short: "Issue", tone: "warn" },
+  faulty: { label: "Needs Repair", short: "Faulty", tone: "danger" },
+  retired: { label: "Dead / Retired", short: "Dead", tone: "muted" },
+};
 
 export const STATUS_META: Record<DroneStatus, { label: string; short: string; tone: "ready" | "warn" | "danger" | "muted" }> = {
   ready: { label: "Airworthy", short: "Ready", tone: "ready" },
@@ -109,6 +131,35 @@ export type BlackboxLog = {
   download_url: string;
 };
 
+export type ElectronicIssue = {
+  id: string;
+  electronic_id: string;
+  summary: string;
+  resolved: boolean;
+  created: number;
+  resolved_at: number | null;
+};
+
+export type Electronic = {
+  id: string;
+  name: string;
+  kind: ElectronicKind;
+  state: ElectronicState;
+  drone_id: string | null;
+  drone_name: string | null;
+  serial: string;
+  spec: string;
+  vendor: string;
+  purchase_url: string;
+  cost: number | null;
+  location: string;
+  notes: string;
+  issues: ElectronicIssue[];
+  open_issue_count: number;
+  created: number;
+  updated: number;
+};
+
 export type Drone = {
   id: string;
   name: string;
@@ -127,9 +178,13 @@ export type Drone = {
   latest_backup: BetaflightBackup | null;
   consumable_ids: string[];
   consumable_count: number;
+  electronic_ids?: string[];
+  electronic_count?: number;
+  electronic_issue_count?: number;
   blackbox_count?: number;
   backups?: BetaflightBackup[];
   blackbox_logs?: BlackboxLog[];
+  electronics?: Electronic[];
 };
 
 export type Consumable = {
@@ -189,6 +244,14 @@ export type Overview = {
     out_of_stock_count: number;
     total_value: number;
     low_stock_items: Consumable[];
+  };
+  electronics?: {
+    total: number;
+    installed: number;
+    spare: number;
+    working: number;
+    attention_count: number;
+    attention_items: Electronic[];
   };
 };
 

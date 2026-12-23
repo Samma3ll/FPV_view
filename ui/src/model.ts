@@ -62,7 +62,21 @@ export type Job = {
   progress: number; message: string; error: string | null; result: Output | null;
 };
 export type Upload = { id: string; name: string; offset: number; size: number; kind: string; state?: string };
-export type ProjectCard = { id: string; settings: Settings; created: number };
+export type ProjectEditSummary = { version: number; clip_count: number; duration_us: number };
+export type ProjectCard = {
+  id: string;
+  settings: Settings;
+  created: number;
+  updated?: number;
+  video_count?: number;
+  audio_count?: number;
+  media_size?: number;
+  clip_count?: number;
+  edits?: Partial<Record<Format, ProjectEditSummary>>;
+  output_count?: number;
+  active_jobs?: number;
+  thumb?: string | null;
+};
 export type Project = {
   id: string; settings: Settings; media: Media[]; uploads: Upload[]; jobs: Job[]; marks: Mark[];
   analyses: Record<string, Analysis>; flight_events: Record<string, FlightEvents>; edits: Record<Format, Version>;

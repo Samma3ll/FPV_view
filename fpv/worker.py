@@ -61,8 +61,10 @@ def claim():
 
 def terminal(job, state, message, error=None):
     with db(write=True) as connection:
-        current = connection.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()["state"]
-        if current == "cancelling":
+        row = connection.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()
+        if not row:
+            return
+        if row["state"] == "cancelling":
             state, message, error = "cancelled", "Cancelled", None
         connection.execute(
             "UPDATE jobs SET state=?, message=?, error=?, progress=0, updated=? WHERE id=?",

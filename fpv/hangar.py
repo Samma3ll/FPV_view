@@ -20,6 +20,8 @@ router = APIRouter(prefix="/api", tags=["hangar"])
 DroneStatus = Literal["ready", "maintenance", "grounded", "retired"]
 BackupType = Literal["diff_all", "diff", "dump_all", "dump", "custom"]
 BlackboxSource = Literal["usb_msp", "upload"]
+ElectronicKind = Literal["fc", "vtx", "camera", "esc", "receiver", "gps", "other"]
+ElectronicState = Literal["good", "issue", "faulty", "retired"]
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_BACKUP_BYTES = 4 * 1024 * 1024
@@ -142,6 +144,42 @@ class ConsumablePayload(edit.Model):
 class StockAdjust(edit.Model):
     delta: int | None = Field(default=None, ge=-10000, le=10000)
     quantity: int | None = Field(default=None, ge=0, le=100000)
+
+
+class ElectronicPayload(edit.Model):
+    name: str = Field(min_length=1, max_length=120)
+    kind: ElectronicKind = "fc"
+    state: ElectronicState = "good"
+    drone_id: str | None = None
+    serial: str = Field(default="", max_length=64)
+    spec: str = Field(default="", max_length=160)
+    vendor: str = Field(default="", max_length=120)
+    purchase_url: str = Field(default="", max_length=500)
+    cost: float | None = Field(default=None, ge=0, le=1000000)
+    location: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=2000)
+
+
+class ElectronicPatch(edit.Model):
+    state: ElectronicState | None = None
+    drone_id: str | None = None
+    location: str | None = Field(default=None, max_length=120)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ElectronicIssueCreate(edit.Model):
+    summary: str = Field(min_length=1, max_length=500)
+    state: ElectronicState | None = None
+
+
+class ElectronicIssuePatch(edit.Model):
+    summary: str | None = Field(default=None, min_length=1, max_length=500)
+    resolved: bool | None = None
+    state: ElectronicState | None = None
+
+
+class DroneElectronicsSync(edit.Model):
+    electronic_ids: list[str] = Field(default_factory=list)
 
 
 class BlackboxPatch(edit.Model):
@@ -414,6 +452,30 @@ def _public_drone(connection, row, include_backups: bool = False) -> dict:
     ]
     item["consumable_ids"] = consumable_ids
     item["consumable_count"] = len(consumable_ids)
+    electronic_rows = list(
+        connection.execute(
+            """SELECT e.*, d.name AS drone_name
+               FROM electronics e
+               LEFT JOIN drones d ON d.id=e.drone_id
+               WHERE e.drone_id=?
+               ORDER BY CASE e.kind
+                 WHEN 'fc' THEN 1
+                 WHEN 'esc' THEN 2
+                 WHEN 'vtx' THEN 3
+                 WHEN 'camera' THEN 4
+                 WHEN 'receiver' THEN 5
+                 WHEN 'gps' THEN 6
+                 ELSE 7
+               END, e.name ASC""",
+            (item["id"],),
+        )
+    )
+    electronics = [_public_electronic(connection, r) for r in electronic_rows]
+    item["electronic_ids"] = [e["id"] for e in electronics]
+    item["electronic_count"] = len(electronics)
+    item["electronic_issue_count"] = sum(
+        1 for e in electronics if e["state"] != "good" or e["open_issue_count"] > 0
+    )
     bb_rows = list(
         connection.execute(
             """SELECT id, drone_id, filename, size, sha256, source, firmware, craft_name,
@@ -426,7 +488,56 @@ def _public_drone(connection, row, include_backups: bool = False) -> dict:
     if include_backups:
         item["backups"] = summaries
         item["blackbox_logs"] = [_public_blackbox(r) for r in bb_rows]
+        item["electronics"] = electronics
     return item
+
+
+def _public_electronic_issue(row) -> dict:
+    item = dict(row)
+    item["resolved"] = bool(item["resolved"])
+    return item
+
+
+def _public_electronic(connection, row) -> dict:
+    item = dict(row)
+    if "drone_name" not in item:
+        drone_row = (
+            connection.execute("SELECT name FROM drones WHERE id=?", (item["drone_id"],)).fetchone()
+            if item["drone_id"]
+            else None
+        )
+        item["drone_name"] = drone_row["name"] if drone_row else None
+    issues = [
+        _public_electronic_issue(r)
+        for r in connection.execute(
+            "SELECT * FROM electronic_issues WHERE electronic_id=? ORDER BY resolved ASC, created DESC",
+            (item["id"],),
+        )
+    ]
+    item["issues"] = issues
+    item["open_issue_count"] = sum(1 for i in issues if not i["resolved"])
+    return item
+
+
+def _electronic_row(connection, electronic_id: str):
+    row = connection.execute(
+        """SELECT e.*, d.name AS drone_name
+           FROM electronics e
+           LEFT JOIN drones d ON d.id=e.drone_id
+           WHERE e.id=?""",
+        (electronic_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Electronic piece not found")
+    return row
+
+
+def _resolve_optional_drone_id(connection, drone_id: str | None) -> str | None:
+    clean = (drone_id or "").strip()
+    if not clean:
+        return None
+    _drone_row(connection, clean)
+    return clean
 
 
 def _public_consumable(connection, row) -> dict:
@@ -461,6 +572,130 @@ def _sync_consumable_drones(connection, consumable_id: str, drone_ids: list[str]
                 "INSERT OR IGNORE INTO drone_consumables(drone_id, consumable_id) VALUES(?,?)",
                 (did, consumable_id),
             )
+
+
+def _drone_default_consumables(drone_name: str, specs: DroneSpecs) -> list[dict]:
+    motors_name = specs.motors.strip()
+    return [
+        {
+            "name": motors_name[:120] if motors_name else f"{drone_name} Motors"[:120],
+            "category": "Motors",
+            "quantity": 0,
+            "unit": "pcs",
+            "min_qty": 1,
+            "spec": "",
+        },
+    ]
+
+
+def _drone_default_electronics(drone_name: str, specs: DroneSpecs) -> list[dict]:
+    fc_name = specs.fc.strip()
+    fc_target = specs.fc_target.strip()
+    camera_name = specs.camera.strip()
+    vtx_name = specs.vtx.strip()
+
+    if fc_name:
+        fc_label = fc_name[:120]
+        fc_spec = fc_target[:160]
+    elif fc_target:
+        fc_label = fc_target[:120]
+        fc_spec = ""
+    else:
+        fc_label = f"{drone_name} Flight Controller"[:120]
+        fc_spec = ""
+
+    pieces = [
+        {
+            "name": fc_label,
+            "kind": "fc",
+            "spec": fc_spec,
+        },
+        {
+            "name": camera_name[:120] if camera_name else f"{drone_name} Camera"[:120],
+            "kind": "camera",
+            "spec": "",
+        },
+    ]
+    if vtx_name:
+        pieces.append({
+            "name": vtx_name[:120],
+            "kind": "vtx",
+            "spec": "",
+        })
+    return pieces
+
+
+def _ensure_drone_part_consumables(
+    connection, drone_id: str, drone_name: str, specs: DroneSpecs, now: float
+) -> list[str]:
+    linked_ids: list[str] = []
+    for item in _drone_default_consumables(drone_name, specs):
+        existing = connection.execute(
+            "SELECT id FROM consumables WHERE LOWER(TRIM(name))=LOWER(?) AND LOWER(TRIM(category))=LOWER(?) LIMIT 1",
+            (item["name"], item["category"]),
+        ).fetchone()
+        if existing:
+            cid = existing["id"]
+        else:
+            cid = uid()
+            connection.execute(
+                """INSERT INTO consumables(
+                     id, name, category, quantity, unit, min_qty, spec, vendor, reorder_url, unit_cost, location, notes, created, updated
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    cid,
+                    item["name"],
+                    item["category"],
+                    item["quantity"],
+                    item["unit"],
+                    item["min_qty"],
+                    item["spec"],
+                    "",
+                    "",
+                    None,
+                    "",
+                    "",
+                    now,
+                    now,
+                ),
+            )
+        connection.execute(
+            "INSERT OR IGNORE INTO drone_consumables(drone_id, consumable_id) VALUES(?,?)",
+            (drone_id, cid),
+        )
+        linked_ids.append(cid)
+    return linked_ids
+
+
+def _create_drone_electronics(
+    connection, drone_id: str, drone_name: str, specs: DroneSpecs, now: float
+) -> list[str]:
+    created_ids: list[str] = []
+    for piece in _drone_default_electronics(drone_name, specs):
+        eid = uid()
+        connection.execute(
+            """INSERT INTO electronics(
+                 id, name, kind, state, drone_id, serial, spec, vendor, purchase_url, cost, location, notes, created, updated
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                eid,
+                piece["name"],
+                piece["kind"],
+                "good",
+                drone_id,
+                "",
+                piece["spec"],
+                "",
+                "",
+                None,
+                "",
+                "",
+                now,
+                now,
+            ),
+        )
+        created_ids.append(eid)
+    return created_ids
 
 
 def _detect_image_ext(raw: bytes) -> tuple[str, str]:
@@ -530,6 +765,24 @@ def overview():
         low_stock = [c for c in consumables if c["low_stock"]]
         total_value = round(sum((c["unit_cost"] or 0) * c["quantity"] for c in consumables), 2)
 
+        electronic_rows = list(
+            connection.execute(
+                """SELECT e.*, d.name AS drone_name
+                   FROM electronics e
+                   LEFT JOIN drones d ON d.id=e.drone_id
+                   ORDER BY CASE e.state
+                     WHEN 'faulty' THEN 1
+                     WHEN 'issue' THEN 2
+                     WHEN 'good' THEN 3
+                     ELSE 4
+                   END, e.updated DESC"""
+            )
+        )
+        electronics = [_public_electronic(connection, row) for row in electronic_rows]
+        attention_electronics = [
+            e for e in electronics if e["state"] != "good" or e["open_issue_count"] > 0
+        ]
+
         return {
             "projects": projects,
             "active_jobs": active_jobs_total,
@@ -543,6 +796,14 @@ def overview():
                 "out_of_stock_count": sum(1 for c in consumables if c["quantity"] == 0),
                 "total_value": total_value,
                 "low_stock_items": low_stock[:8],
+            },
+            "electronics": {
+                "total": len(electronics),
+                "installed": sum(1 for e in electronics if e["drone_id"]),
+                "spare": sum(1 for e in electronics if not e["drone_id"]),
+                "working": sum(1 for e in electronics if e["state"] == "good"),
+                "attention_count": len(attention_electronics),
+                "attention_items": attention_electronics[:8],
             },
         }
 
@@ -581,6 +842,8 @@ def create_drone(value: DronePayload):
         )
         if value.consumable_ids is not None:
             _sync_drone_consumables(connection, drone_id, value.consumable_ids)
+        _ensure_drone_part_consumables(connection, drone_id, name, value.specs, now)
+        _create_drone_electronics(connection, drone_id, name, value.specs, now)
         return _public_drone(connection, _drone_row(connection, drone_id), include_backups=True)
 
 
@@ -960,6 +1223,225 @@ def delete_consumable(consumable_id: str):
             raise HTTPException(404, "Consumable not found")
         connection.execute("DELETE FROM consumables WHERE id=?", (consumable_id,))
     return {"deleted": consumable_id}
+
+
+@router.get("/hangar/electronics")
+def list_electronics():
+    with db() as connection:
+        rows = connection.execute(
+            """SELECT e.*, d.name AS drone_name
+               FROM electronics e
+               LEFT JOIN drones d ON d.id=e.drone_id
+               ORDER BY CASE e.state
+                 WHEN 'faulty' THEN 1
+                 WHEN 'issue' THEN 2
+                 WHEN 'good' THEN 3
+                 ELSE 4
+               END, CASE e.kind
+                 WHEN 'fc' THEN 1
+                 WHEN 'vtx' THEN 2
+                 WHEN 'camera' THEN 3
+                 WHEN 'esc' THEN 4
+                 WHEN 'receiver' THEN 5
+                 WHEN 'gps' THEN 6
+                 ELSE 7
+               END, e.name ASC, e.created DESC"""
+        ).fetchall()
+        return [_public_electronic(connection, row) for row in rows]
+
+
+@router.post("/hangar/electronics", status_code=201)
+def create_electronic(value: ElectronicPayload):
+    name = value.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a part name")
+    purchase_url = _validate_url(value.purchase_url)
+    now = time.time()
+    eid = uid()
+    with db(write=True) as connection:
+        drone_id = _resolve_optional_drone_id(connection, value.drone_id)
+        connection.execute(
+            """INSERT INTO electronics(
+                 id, name, kind, state, drone_id, serial, spec, vendor, purchase_url, cost, location, notes, created, updated
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                eid,
+                name,
+                value.kind,
+                value.state,
+                drone_id,
+                value.serial.strip(),
+                value.spec.strip(),
+                value.vendor.strip(),
+                purchase_url,
+                value.cost,
+                value.location.strip(),
+                value.notes.strip(),
+                now,
+                now,
+            ),
+        )
+        return _public_electronic(connection, _electronic_row(connection, eid))
+
+
+@router.get("/hangar/electronics/{electronic_id}")
+def get_electronic(electronic_id: str):
+    with db() as connection:
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
+
+
+@router.put("/hangar/electronics/{electronic_id}")
+def update_electronic(electronic_id: str, value: ElectronicPayload):
+    name = value.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a part name")
+    purchase_url = _validate_url(value.purchase_url)
+    now = time.time()
+    with db(write=True) as connection:
+        _electronic_row(connection, electronic_id)
+        drone_id = _resolve_optional_drone_id(connection, value.drone_id)
+        connection.execute(
+            """UPDATE electronics
+               SET name=?, kind=?, state=?, drone_id=?, serial=?, spec=?, vendor=?,
+                   purchase_url=?, cost=?, location=?, notes=?, updated=?
+               WHERE id=?""",
+            (
+                name,
+                value.kind,
+                value.state,
+                drone_id,
+                value.serial.strip(),
+                value.spec.strip(),
+                value.vendor.strip(),
+                purchase_url,
+                value.cost,
+                value.location.strip(),
+                value.notes.strip(),
+                now,
+                electronic_id,
+            ),
+        )
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
+
+
+@router.patch("/hangar/electronics/{electronic_id}")
+def patch_electronic(electronic_id: str, value: ElectronicPatch):
+    now = time.time()
+    with db(write=True) as connection:
+        row = _electronic_row(connection, electronic_id)
+        state = value.state if value.state is not None else row["state"]
+        drone_id = (
+            _resolve_optional_drone_id(connection, value.drone_id)
+            if "drone_id" in value.model_fields_set
+            else row["drone_id"]
+        )
+        location = value.location.strip() if value.location is not None else row["location"]
+        notes = value.notes.strip() if value.notes is not None else row["notes"]
+        connection.execute(
+            "UPDATE electronics SET state=?, drone_id=?, location=?, notes=?, updated=? WHERE id=?",
+            (state, drone_id, location, notes, now, electronic_id),
+        )
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
+
+
+@router.delete("/hangar/electronics/{electronic_id}")
+def delete_electronic(electronic_id: str):
+    with db(write=True) as connection:
+        _electronic_row(connection, electronic_id)
+        connection.execute("DELETE FROM electronics WHERE id=?", (electronic_id,))
+    return {"deleted": electronic_id}
+
+
+@router.put("/hangar/drones/{drone_id}/electronics")
+def sync_drone_electronics(drone_id: str, value: DroneElectronicsSync):
+    now = time.time()
+    with db(write=True) as connection:
+        _drone_row(connection, drone_id)
+        wanted = list(dict.fromkeys(value.electronic_ids))
+        valid = {r["id"] for r in connection.execute("SELECT id FROM electronics")}
+        wanted_valid = [eid for eid in wanted if eid in valid]
+        current_ids = [
+            r["id"] for r in connection.execute("SELECT id FROM electronics WHERE drone_id=?", (drone_id,))
+        ]
+        for eid in current_ids:
+            if eid not in wanted_valid:
+                connection.execute("UPDATE electronics SET drone_id=NULL, updated=? WHERE id=?", (now, eid))
+        for eid in wanted_valid:
+            connection.execute("UPDATE electronics SET drone_id=?, updated=? WHERE id=?", (drone_id, now, eid))
+        connection.execute("UPDATE drones SET updated=? WHERE id=?", (now, drone_id))
+        return _public_drone(connection, _drone_row(connection, drone_id), include_backups=True)
+
+
+@router.post("/hangar/electronics/{electronic_id}/issues", status_code=201)
+def create_electronic_issue(electronic_id: str, value: ElectronicIssueCreate):
+    summary = value.summary.strip()
+    if not summary:
+        raise HTTPException(422, "Describe the problem")
+    now = time.time()
+    issue_id = uid()
+    with db(write=True) as connection:
+        row = _electronic_row(connection, electronic_id)
+        connection.execute(
+            """INSERT INTO electronic_issues(id, electronic_id, summary, resolved, created, resolved_at)
+               VALUES(?,?,?,0,?,NULL)""",
+            (issue_id, electronic_id, summary, now),
+        )
+        next_state = value.state if value.state is not None else ("issue" if row["state"] == "good" else row["state"])
+        connection.execute(
+            "UPDATE electronics SET state=?, updated=? WHERE id=?",
+            (next_state, now, electronic_id),
+        )
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
+
+
+@router.patch("/hangar/electronics/{electronic_id}/issues/{issue_id}")
+def patch_electronic_issue(electronic_id: str, issue_id: str, value: ElectronicIssuePatch):
+    now = time.time()
+    with db(write=True) as connection:
+        _electronic_row(connection, electronic_id)
+        issue = connection.execute(
+            "SELECT * FROM electronic_issues WHERE id=? AND electronic_id=?",
+            (issue_id, electronic_id),
+        ).fetchone()
+        if not issue:
+            raise HTTPException(404, "Issue not found")
+        summary = value.summary.strip() if value.summary is not None else issue["summary"]
+        if not summary:
+            raise HTTPException(422, "Problem summary cannot be empty")
+        resolved = int(value.resolved) if value.resolved is not None else issue["resolved"]
+        resolved_at = (
+            now
+            if value.resolved is True and not issue["resolved"]
+            else (None if value.resolved is False else issue["resolved_at"])
+        )
+        connection.execute(
+            "UPDATE electronic_issues SET summary=?, resolved=?, resolved_at=? WHERE id=?",
+            (summary, resolved, resolved_at, issue_id),
+        )
+        if value.state is not None:
+            connection.execute(
+                "UPDATE electronics SET state=?, updated=? WHERE id=?",
+                (value.state, now, electronic_id),
+            )
+        else:
+            connection.execute("UPDATE electronics SET updated=? WHERE id=?", (now, electronic_id))
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
+
+
+@router.delete("/hangar/electronics/{electronic_id}/issues/{issue_id}")
+def delete_electronic_issue(electronic_id: str, issue_id: str):
+    now = time.time()
+    with db(write=True) as connection:
+        _electronic_row(connection, electronic_id)
+        issue = connection.execute(
+            "SELECT id FROM electronic_issues WHERE id=? AND electronic_id=?",
+            (issue_id, electronic_id),
+        ).fetchone()
+        if not issue:
+            raise HTTPException(404, "Issue not found")
+        connection.execute("DELETE FROM electronic_issues WHERE id=?", (issue_id,))
+        connection.execute("UPDATE electronics SET updated=? WHERE id=?", (now, electronic_id))
+        return _public_electronic(connection, _electronic_row(connection, electronic_id))
 
 
 def _safe_blackbox_name(raw_name: str, drone_name: str) -> str:

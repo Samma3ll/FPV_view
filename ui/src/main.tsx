@@ -1,15 +1,16 @@
-import { Aperture, ArrowDownToLine, Check, ChevronDown, CircleAlert, Cpu, Film, HardDrive, Home, Monitor, Network, Plus, Replace, Settings2, Smartphone, Sparkles, X } from "lucide-react";
+import { Aperture, ArrowDownToLine, ArrowLeft, Check, ChevronDown, CircleAlert, Cpu, Film, HardDrive, Home, Monitor, Network, Plus, Replace, Settings2, Smartphone, Sparkles, X } from "lucide-react";
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BackupViewerDialog } from "./betaflight";
 import { Dialog, ExportDialog, FindingDialog, ImportFolder, SettingsForm } from "./dialogs";
 import { HangarView } from "./hangar";
-import type { Consumable, Drone, Overview } from "./hangar-model";
+import type { Consumable, Drone, Electronic, Overview } from "./hangar-model";
 import { HomeView } from "./home";
 import { Inspector } from "./inspector";
 import { Library, type LibraryTab } from "./library";
 import { NasManagerDialog } from "./nas";
 import { MarkControls, Player, type Seek } from "./player";
+import { ProjectsView } from "./projects";
 import { Timeline } from "./timeline";
 import {
   activeJob, api, clamp, duration, formatName, formats, layout, makeManual, markTitle, newClipId, reframeTrim, timecode, US,
@@ -19,17 +20,29 @@ import {
 import "./style.css";
 
 type Page = "home" | "hangar" | "editor";
-type HangarSection = "fleet" | "consumables";
+type EditorView = "projects" | "workspace";
+type HangarSection = "fleet" | "electronics" | "consumables";
 type Session = { base: Version; clips: Clip[]; past: Clip[][]; future: Clip[][] };
 type Modal = "new" | "settings" | "folder" | "nas" | "export" | "history" | "replace" | "media" | "output";
 const accept = ".mp4,.mov,.m4v,.mkv,.avi,.webm,.mts,.m2ts,.ts,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.aiff,.srt,.gpx,.csv,.bbl,.bfl,.gyroflow,.lrv,.thm";
 
-function readHashRoute(): { page: Page; hangarSection: HangarSection } {
-  const hash = window.location.hash.replace(/^#\/?/, "").toLowerCase();
-  if (hash.startsWith("editor")) return { page: "editor", hangarSection: "fleet" };
-  if (hash.startsWith("hangar/consumables")) return { page: "hangar", hangarSection: "consumables" };
-  if (hash.startsWith("hangar")) return { page: "hangar", hangarSection: "fleet" };
-  return { page: "home", hangarSection: "fleet" };
+function readHashRoute(): { page: Page; editorView: EditorView; editorProjectId: string; hangarSection: HangarSection } {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const lower = raw.toLowerCase();
+  if (lower.startsWith("editor/")) {
+    const editorProjectId = decodeURIComponent(raw.slice("editor/".length).split(/[/?#]/)[0] || "");
+    if (editorProjectId) {
+      return { page: "editor", editorView: "workspace", editorProjectId, hangarSection: "fleet" };
+    }
+    return { page: "editor", editorView: "projects", editorProjectId: "", hangarSection: "fleet" };
+  }
+  if (lower === "editor" || lower.startsWith("editor?")) {
+    return { page: "editor", editorView: "projects", editorProjectId: "", hangarSection: "fleet" };
+  }
+  if (lower.startsWith("hangar/electronics")) return { page: "hangar", editorView: "projects", editorProjectId: "", hangarSection: "electronics" };
+  if (lower.startsWith("hangar/consumables")) return { page: "hangar", editorView: "projects", editorProjectId: "", hangarSection: "consumables" };
+  if (lower.startsWith("hangar")) return { page: "hangar", editorView: "projects", editorProjectId: "", hangarSection: "fleet" };
+  return { page: "home", editorView: "projects", editorProjectId: "", hangarSection: "fleet" };
 }
 
 function openSession(version: Version): Session {
@@ -45,19 +58,24 @@ function filenameToken(file: File) {
 function App() {
   const initialRoute = readHashRoute();
   const [page, setPage] = useState<Page>(initialRoute.page);
+  const [editorView, setEditorView] = useState<EditorView>(initialRoute.editorView);
   const [hangarSection, setHangarSection] = useState<HangarSection>(initialRoute.hangarSection);
   const [selectedDroneId, setSelectedDroneId] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [drones, setDrones] = useState<Drone[]>([]);
   const [consumables, setConsumables] = useState<Consumable[]>([]);
+  const [electronics, setElectronics] = useState<Electronic[]>([]);
   const [hangarLoading, setHangarLoading] = useState(true);
   const [addDroneNonce, setAddDroneNonce] = useState(0);
   const [addConsumableNonce, setAddConsumableNonce] = useState(0);
+  const [addElectronicNonce, setAddElectronicNonce] = useState(0);
   const [homeBackupId, setHomeBackupId] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<ProjectCard[]>([]);
-  const [projectId, setProjectId] = useState(() => localStorage.getItem("fpv-project") || "");
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectId, setProjectId] = useState(() => initialRoute.editorProjectId);
   const [project, setProject] = useState<Project | null>(null);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [format, setFormat] = useState<Format>("landscape");
   const [sessions, setSessions] = useState<Partial<Record<Format, Session>>>({});
   const [modal, setModal] = useState<Modal>();
@@ -90,7 +108,10 @@ function App() {
 
   const session = sessions[format] ?? (project ? openSession(project.edits[format]) : undefined);
   const clips = session?.clips ?? [];
+  const hasUnsavedEdits = Object.values(sessions).some(item => !sameClips(item.clips, item.base.clips));
   const dirty = Boolean(session && !sameClips(session.base.clips, session.clips));
+  const dirtyRef = useRef(hasUnsavedEdits);
+  dirtyRef.current = hasUnsavedEdits;
   const clipIndex = mode === "edit" ? clips.findIndex(item => item.id === clipId) : -1;
   const clip = clips[clipIndex];
   const nextClip = clip ? clips[clipIndex + 1] : undefined;
@@ -108,14 +129,16 @@ function App() {
 
   const refreshHangar = useCallback(async () => {
     try {
-      const [ov, droneList, consumableList] = await Promise.all([
+      const [ov, droneList, consumableList, electronicList] = await Promise.all([
         api<Overview>("/api/overview"),
         api<Drone[]>("/api/hangar/drones"),
         api<Consumable[]>("/api/hangar/consumables"),
+        api<Electronic[]>("/api/hangar/electronics"),
       ]);
       setOverview(ov);
       setDrones(droneList);
       setConsumables(consumableList);
+      setElectronics(electronicList);
       setOnline(true);
     } catch (reason) {
       fail(reason);
@@ -125,15 +148,39 @@ function App() {
     }
   }, []);
 
-  function navigate(nextPage: Page, nextSection?: HangarSection) {
-    if (nextPage !== "editor") setPlaying(false);
+  const refreshProjects = useCallback(async () => {
+    try {
+      const items = await api<ProjectCard[]>("/api/projects");
+      setProjects(items);
+      setOnline(true);
+      return items;
+    } catch (reason) {
+      fail(reason);
+      setOnline(false);
+      return null;
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
+
+  function navigate(nextPage: Page, nextSection?: HangarSection, nextProjectId?: string) {
+    if (nextPage !== "editor" || !nextProjectId) setPlaying(false);
     setPage(nextPage);
     if (nextSection) setHangarSection(nextSection);
+    if (nextPage === "editor") {
+      setEditorView(nextProjectId ? "workspace" : "projects");
+    }
+    const activeSection = nextSection ?? hangarSection;
     const targetHash = nextPage === "hangar"
-      ? (nextSection ?? hangarSection) === "consumables" ? "#hangar/consumables" : "#hangar"
-      : `#${nextPage}`;
+      ? activeSection === "consumables" ? "#hangar/consumables"
+        : activeSection === "electronics" ? "#hangar/electronics"
+        : "#hangar"
+      : nextPage === "editor"
+        ? nextProjectId ? `#editor/${encodeURIComponent(nextProjectId)}` : "#editor"
+        : `#${nextPage}`;
     if (window.location.hash !== targetHash) window.location.hash = targetHash;
     if (nextPage !== "editor") void refreshHangar();
+    else if (!nextProjectId) void refreshProjects();
   }
 
   useEffect(() => {
@@ -143,14 +190,44 @@ function App() {
   useEffect(() => {
     const onHash = () => {
       const route = readHashRoute();
-      if (route.page !== "editor") setPlaying(false);
+      if (route.page === "editor" && route.editorProjectId) {
+        if (route.editorProjectId !== latest.current && dirtyRef.current) {
+          notice("Save your open edits before switching projects.", true);
+          window.location.hash = latest.current ? `#editor/${encodeURIComponent(latest.current)}` : "#editor";
+          return;
+        }
+        if (route.editorProjectId !== latest.current) {
+          setProject(null);
+          setProjectId(route.editorProjectId);
+          setSessions({});
+          setSourceSelection(undefined);
+          setClipId(undefined);
+          setPlaying(false);
+          setTab("footage");
+          setMediaExpanded(false);
+          setMediaPreview(false);
+          setFindingReview(undefined);
+          setMode("edit");
+          setPosition(0);
+        }
+        setPage("editor");
+        setEditorView("workspace");
+        return;
+      }
+      setPlaying(false);
       setPage(route.page);
       setHangarSection(route.hangarSection);
+      if (route.page === "editor") {
+        setEditorView("projects");
+        void refreshProjects();
+      } else {
+        void refreshHangar();
+      }
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-  function close() { setModal(undefined); }
+  }, [refreshHangar, refreshProjects]);
+  function close() { setModal(undefined); setEditingProject(null); }
   function setPosition(value: number, continuous = false) {
     const at = Math.round(Math.max(0, value));
     setTime(at);
@@ -171,13 +248,25 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    api<ProjectCard[]>("/api/projects").then(items => {
-      if (!active) return;
-      setProjects(items);
-      setProjectId(current => items.some(item => item.id === current) ? current : items[0]?.id ?? "");
-    }).catch(reason => { if (active) { fail(reason); setOnline(false); } });
+    void refreshProjects().then(items => {
+      if (!active || !items) return;
+      if (initialRoute.page === "editor" && initialRoute.editorProjectId && !items.some(item => item.id === initialRoute.editorProjectId)) {
+        setProjectId("");
+        setProject(null);
+        setEditorView("projects");
+        window.location.hash = "#editor";
+        notice("Project not found.", true);
+      }
+    });
     return () => { active = false; };
-  }, []);
+  }, [refreshProjects]);
+
+  const hasActiveProjectJobs = projects.some(item => (item.active_jobs ?? 0) > 0);
+  useEffect(() => {
+    if (page !== "editor" || editorView !== "projects" || !hasActiveProjectJobs) return;
+    const timer = window.setInterval(() => { void refreshProjects(); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [page, editorView, hasActiveProjectJobs, refreshProjects]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -219,10 +308,14 @@ function App() {
   }, [sessions]);
 
   function changeProject(id: string) {
-    if (id === projectId) return;
-    if (Object.values(sessions).some(item => !sameClips(item.clips, item.base.clips))) {
-      notice("Save your open edits before switching projects.", true);
-      return;
+    if (id === projectId) {
+      if (page !== "editor" || editorView !== "workspace") navigate("editor", undefined, id);
+      return true;
+    }
+    if (hasUnsavedEdits) {
+      const activeName = projects.find(item => item.id === projectId)?.settings.name ?? project?.settings.name;
+      notice(activeName ? `Save your open edits in "${activeName}" before switching projects.` : "Save your open edits before switching projects.", true);
+      return false;
     }
     setProject(null);
     setProjectId(id);
@@ -236,6 +329,44 @@ function App() {
     setFindingReview(undefined);
     setMode("edit");
     setPosition(0);
+    navigate("editor", undefined, id);
+    return true;
+  }
+
+  async function openProjectSettings(target: ProjectCard) {
+    if (target.id === project?.id) {
+      setEditingProject(project);
+      setModal("settings");
+      return;
+    }
+    try {
+      const full = await api<Project>(`/api/projects/${target.id}`);
+      setEditingProject(full);
+      setModal("settings");
+    } catch (reason) {
+      fail(reason);
+    }
+  }
+
+  async function deleteProject(target: ProjectCard) {
+    await api(`/api/projects/${target.id}`, "DELETE");
+    if (target.id === projectId) {
+      setProject(null);
+      setProjectId("");
+      setSessions({});
+      setSourceSelection(undefined);
+      setClipId(undefined);
+      setPlaying(false);
+      setMediaExpanded(false);
+      setMediaPreview(false);
+      setFindingReview(undefined);
+      localStorage.removeItem("fpv-project");
+      if (page === "editor" && editorView === "workspace") navigate("editor");
+    }
+    setProjects(items => items.filter(item => item.id !== target.id));
+    void refreshProjects();
+    void refreshHangar();
+    notice(`Deleted project "${target.settings.name}".`);
   }
 
   function changeFormat(target: Format) {
@@ -394,21 +525,26 @@ function App() {
 
   async function saveSettings(settings: Settings) {
     const isNew = modal === "new";
-    if (isNew && Object.values(sessions).some(item => !sameClips(item.clips, item.base.clips))) {
+    if (isNew && hasUnsavedEdits) {
       throw new Error("Save your open edits before creating another project.");
     }
-    const result = await api<Project>(isNew ? "/api/projects" : `/api/projects/${projectId}/settings`, isNew ? "POST" : "PUT", settings);
+    const targetId = editingProject?.id ?? projectId;
+    const result = await api<Project>(isNew ? "/api/projects" : `/api/projects/${targetId}/settings`, isNew ? "POST" : "PUT", settings);
     if (isNew) {
       changeProject(result.id);
-      setProjects(items => [{ id: result.id, settings: result.settings, created: Date.now() / 1000 }, ...items]);
-      if (page !== "editor") navigate("editor");
-    } else setProjects(items => items.map(item => item.id === result.id ? { ...item, settings: result.settings } : item));
-    setProject(result);
+      setProject(result);
+    } else if (targetId === latest.current) {
+      setProject(result);
+    }
+    setEditingProject(null);
+    void refreshProjects();
     void refreshHangar();
-    if (settings.flight_bookends && !project?.settings.flight_bookends &&
+    if (settings.flight_bookends && !(editingProject ?? project)?.settings.flight_bookends &&
       result.jobs.some(job => job.kind === "flight_events" && activeJob(job))) {
-      setTab("activity");
+      if (isNew || targetId === latest.current) setTab("activity");
       notice("Scanning footage for takeoff, landing, and crash moments.");
+    } else if (!isNew) {
+      notice("Project settings saved.");
     }
     setModal(folderOnCreate ? "folder" : undefined);
     setFolderOnCreate(false);
@@ -540,7 +676,7 @@ function App() {
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (page !== "editor" || modal || findingReview) return;
+      if (page !== "editor" || editorView !== "workspace" || modal || findingReview) return;
       if (event.key === "Escape" && mediaExpanded) toggleMedia();
       if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test((event.target as HTMLElement)?.tagName)) return;
       const command = event.ctrlKey || event.metaKey;
@@ -558,7 +694,7 @@ function App() {
     return () => window.removeEventListener("keydown", shortcut);
   });
 
-  const pendingWork = project?.jobs.some(item => item.state === "running");
+  const pendingWork = project?.jobs.some(item => item.state === "running") || projects.some(item => (item.active_jobs ?? 0) > 0);
   const prepared = project?.media.find(item => item.kind === "video" && item.proxy && item.meta);
   const hasAnalysis = !manual && Boolean(project && Object.keys(project.analyses).length);
   const hasFindings = hasAnalysis && project && Object.values(project.analyses).some(analysis =>
@@ -619,9 +755,12 @@ function App() {
   const reviewDuration = findingReview && project?.media.find(item => item.id === findingReview.media)?.meta?.duration_us;
   const saveButton = () => { void run(async () => { await saveCut(); notice("Edit saved."); }); };
   const lowStockCount = consumables.filter(item => item.low_stock).length;
+  const electronicsAttentionCount = electronics.filter(item => item.state !== "good" || item.open_issue_count > 0).length;
+  const hangarAlertCount = lowStockCount + electronicsAttentionCount;
   const linkedDrone = project?.settings.drone_id ? drones.find(d => d.id === project.settings.drone_id) : undefined;
 
-  return <div className={`app-shell${page === "editor" ? " editor-shell" : ""}`}>
+  const inEditorWorkspace = page === "editor" && editorView === "workspace";
+  return <div className={`app-shell${inEditorWorkspace ? " editor-shell" : ""}`}>
     <header className="app-top">
       <button className="brand" onClick={() => navigate("home")} aria-label="Go to FPV View Home">
         <div className="brand-mark"><Aperture size={22} strokeWidth={2} /></div>
@@ -634,15 +773,18 @@ function App() {
         </button>
         <button className={page === "hangar" ? "active" : ""} onClick={() => navigate("hangar", hangarSection)}>
           <Cpu size={15} /><span>Hangar</span>
-          {lowStockCount > 0 && <span className="nav-badge warn" title={`${lowStockCount} low stock`}>{lowStockCount}</span>}
+          {hangarAlertCount > 0 && <span className="nav-badge warn" title={`${lowStockCount} low stock · ${electronicsAttentionCount} electronics need attention`}>{hangarAlertCount}</span>}
         </button>
         <button className={page === "editor" ? "active" : ""} onClick={() => navigate("editor")}>
           <Film size={15} /><span>Editor</span>
-          {dirty && <span className="nav-dot" title="Unsaved timeline edits" />}
+          {hasUnsavedEdits && <span className="nav-dot" title="Unsaved timeline edits" />}
         </button>
       </nav>
 
-      {page === "editor" && <div className="project-picker">
+      {inEditorWorkspace && <div className="project-picker">
+        <button className="btn compact back-projects" title="All projects" aria-label="All projects" onClick={() => navigate("editor")}>
+          <ArrowLeft size={14} /><span>Projects</span>
+        </button>
         <select aria-label="Open project" value={projectId} onChange={event => changeProject(event.target.value)}>
           <option value="" disabled>Select a project</option>
           {projects.map(item => <option value={item.id} key={item.id}>{item.settings.name}</option>)}
@@ -652,7 +794,7 @@ function App() {
 
       <div className="top-right">
         <span className="connection"><span className={`status-dot ${online ? "" : "offline"}`} />{online ? pendingWork ? "Processing locally" : "Local engine" : "Reconnecting"}</span>
-        {page === "editor" && <button className="icon-btn" title="Project settings" aria-label="Project settings" disabled={!project} onClick={() => setModal("settings")}><Settings2 size={20} /></button>}
+        {inEditorWorkspace && <button className="icon-btn" title="Project settings" aria-label="Project settings" disabled={!project} onClick={() => { setEditingProject(project); setModal("settings"); }}><Settings2 size={20} /></button>}
       </div>
     </header>
 
@@ -661,8 +803,8 @@ function App() {
       loading={hangarLoading}
       online={online}
       onOpenEditor={id => {
-        if (id && id !== projectId) changeProject(id);
-        navigate("editor");
+        if (id) changeProject(id);
+        else navigate("editor");
       }}
       onNewProject={() => setModal("new")}
       onOpenHangar={(section = "fleet", droneId) => {
@@ -677,6 +819,10 @@ function App() {
         navigate("hangar", "consumables");
         setAddConsumableNonce(n => n + 1);
       }}
+      onAddElectronic={() => {
+        navigate("hangar", "electronics");
+        setAddElectronicNonce(n => n + 1);
+      }}
       onInspectBackup={id => setHomeBackupId(id)}
       onRefresh={refreshHangar}
       notice={notice}
@@ -689,13 +835,32 @@ function App() {
       onSelectDrone={setSelectedDroneId}
       drones={drones}
       consumables={consumables}
+      electronics={electronics}
       onRefresh={refreshHangar}
       notice={notice}
       openAddDroneNonce={addDroneNonce}
       openAddConsumableNonce={addConsumableNonce}
+      openAddElectronicNonce={addElectronicNonce}
     />}
 
-    {page === "editor" && <>
+    {page === "editor" && editorView === "projects" && <ProjectsView
+      projects={projects}
+      loading={projectsLoading}
+      drones={drones}
+      activeProjectId={projectId}
+      dirty={hasUnsavedEdits}
+      onOpenProject={id => { changeProject(id); }}
+      onNewProject={() => setModal("new")}
+      onEditProject={item => void openProjectSettings(item)}
+      onDeleteProject={deleteProject}
+      onOpenNas={() => setModal("nas")}
+      onOpenDrone={droneId => {
+        setSelectedDroneId(droneId);
+        navigate("hangar", "fleet");
+      }}
+    />}
+
+    {inEditorWorkspace && <>
     <nav className="workbar" aria-label="Edit controls">
       <div className="workspace-title">
         <HardDrive size={17} /><strong>Workspace</strong>
@@ -779,14 +944,14 @@ function App() {
       onDeleted={refreshHangar}
       notice={notice}
     />}
-    {(modal === "new" || modal === "settings") && <SettingsForm initial={modal === "settings" ? project?.settings : undefined}
-      media={project?.media} drones={drones} save={saveSettings} close={() => { close(); setPendingFiles([]); setFolderOnCreate(false); }} />}
+    {(modal === "new" || modal === "settings") && <SettingsForm initial={modal === "settings" ? (editingProject ?? project)?.settings : undefined}
+      media={(editingProject ?? project)?.media} drones={drones} save={saveSettings} close={() => { close(); setPendingFiles([]); setFolderOnCreate(false); }} />}
     {findingReview && reviewDuration && <FindingDialog finding={findingReview} duration={reviewDuration}
       playhead={selectedSource?.media === findingReview.media ? time : undefined}
       close={() => setFindingReview(undefined)} save={value => saveFinding(findingReview, value)} />}
     {modal === "nas" && <NasManagerDialog
       close={close}
-      onSelectShare={project ? () => setModal("folder") : undefined}
+      onSelectShare={inEditorWorkspace && project ? () => setModal("folder") : undefined}
     />}
     {modal === "folder" && <ImportFolder close={close} onImport={async (paths, share) => {
       const id = projectId;

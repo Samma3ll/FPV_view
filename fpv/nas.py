@@ -186,13 +186,15 @@ def _friendly_mount_error(protocol: str, detail: str, secret: str = "") -> str:
     if secret:
         text = text.replace(secret, "***")
     lower = text.lower()
-    if "timed out" in lower or "timeout" in lower:
+    if protocol == "smb" and "unable to apply new capability set" in lower:
+        hint = "SMB mount helper lacks required capabilities — enable SYS_ADMIN and DAC_READ_SEARCH for app and worker in compose.yaml."
+    elif "timed out" in lower or "timeout" in lower:
         hint = "Connection timed out — check the NAS host/IP and network reachability."
     elif "error(13)" in lower or "permission denied" in lower or "access denied" in lower or "logon_failure" in lower:
         if protocol == "smb":
             hint = "Authentication failed or access denied — check username, password, domain, and share permissions."
         else:
-            hint = "Access denied by NFS server — check the export's allowed client IP/subnet and squash settings."
+            hint = "Access denied by NFS server — check the export path (including case), allowed client IP/subnet, and privileged-port requirements."
     elif "error(2)" in lower or "no such file" in lower or "bad_network_name" in lower or "does not exist" in lower:
         hint = "Share or export path not found on the NAS."
     elif "error(111)" in lower or "connection refused" in lower:
@@ -202,7 +204,10 @@ def _friendly_mount_error(protocol: str, detail: str, secret: str = "") -> str:
     elif "error(95)" in lower or "operation not supported" in lower or "protocol not supported" in lower:
         hint = f"Negotiated {protocol.upper()} version was rejected — try selecting a specific protocol version."
     elif "operation not permitted" in lower:
-        hint = "Container lacks mount permission (ensure SYS_ADMIN capability is enabled in compose.yaml)."
+        if protocol == "nfs":
+            hint = "NFS mount not permitted — check container SYS_ADMIN capability and the server's export/privileged-port policy."
+        else:
+            hint = "Container lacks mount permission (ensure SYS_ADMIN capability is enabled in compose.yaml)."
     elif "not found" in lower and ("mount.cifs" in lower or "mount.nfs" in lower or "no such file" in lower):
         hint = f"Required {protocol.upper()} mount helper is not installed in the container."
     else:
@@ -316,9 +321,6 @@ def _mount_unlocked(row) -> Path:
             timeout=MOUNT_TIMEOUT_SECONDS,
             shell=False,
         )
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise NasUnavailable(_friendly_mount_error(protocol, detail, row["password"] or ""))
     except subprocess.TimeoutExpired as exc:
         raise NasUnavailable(_friendly_mount_error(protocol, "Connection timed out")) from exc
     except FileNotFoundError as exc:
@@ -331,6 +333,12 @@ def _mount_unlocked(row) -> Path:
                 os.unlink(cred_path)
             except OSError:
                 pass
+
+    # NasUnavailable inherits FileNotFoundError; keep mount failures outside the
+    # handler for a missing executable so the server's actual error survives.
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise NasUnavailable(_friendly_mount_error(protocol, detail, row["password"] or ""))
 
     _MOUNTED_VERSION[share_id] = float(row["updated"])
     return mount_point
