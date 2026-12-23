@@ -4,15 +4,15 @@ import { api, bytes, defaults, formatName, formats, US, type Alternative, type F
   type Format, type ImportEntry, type Media, type Settings } from "./model";
 import { NasManagerDialog, type NasShare } from "./nas";
 
-export function Dialog({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
+export function Dialog({ title, children, close, wide = false, closeDisabled = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean; closeDisabled?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog ref={ref} className={wide ? "dialog wide" : "dialog"} onCancel={event => { event.preventDefault(); close(); }}>
-    <header className="dialog-head"><h2>{title}</h2><button className="icon-btn" title="Close" aria-label="Close dialog" onClick={close}><X size={19} /></button></header>
+  return <dialog ref={ref} className={wide ? "dialog wide" : "dialog"} onCancel={event => { event.preventDefault(); if (!closeDisabled) close(); }}>
+    <header className="dialog-head"><h2>{title}</h2><button className="icon-btn" title="Close" aria-label="Close dialog" disabled={closeDisabled} onClick={close}><X size={19} /></button></header>
     {children}
   </dialog>;
 }

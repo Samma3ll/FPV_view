@@ -92,6 +92,23 @@ export type BetaflightBackup = {
   drone_status?: DroneStatus;
 };
 
+export type BlackboxLog = {
+  id: string;
+  drone_id: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  source: "usb_msp" | "upload";
+  firmware: string;
+  craft_name: string;
+  sessions: number;
+  logged_at: string;
+  notes: string;
+  meta: Record<string, string>;
+  created: number;
+  download_url: string;
+};
+
 export type Drone = {
   id: string;
   name: string;
@@ -110,7 +127,9 @@ export type Drone = {
   latest_backup: BetaflightBackup | null;
   consumable_ids: string[];
   consumable_count: number;
+  blackbox_count?: number;
   backups?: BetaflightBackup[];
+  blackbox_logs?: BlackboxLog[];
 };
 
 export type Consumable = {

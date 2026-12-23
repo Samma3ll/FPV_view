@@ -5,6 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BackupUploadDialog, BackupViewerDialog, usbStageText } from "./betaflight";
 import { pullBetaflightCli, webSerialSupport, type UsbPullProgress } from "./bf-serial";
+import { BlackboxSection } from "./blackbox";
 import { Dialog } from "./dialogs";
 import { api } from "./model";
 import {
@@ -620,6 +621,16 @@ export function HangarView({
                   )}
                 </div>
               </section>
+
+              {/* Blackbox Flight Logs */}
+              <BlackboxSection
+                drone={droneDetail}
+                onChanged={async () => {
+                  await onRefresh();
+                  await loadDroneDetail(droneDetail.id);
+                }}
+                notice={notice}
+              />
 
               <div className="detail-two-col">
                 {/* Hardware Build Sheet */}

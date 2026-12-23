@@ -353,3 +353,45 @@ export async function pullBetaflightCli(
     }
   }
 }
+
+/**
+ * Enters Betaflight CLI over Web Serial and runs `msc` so the FC reboots as a USB Mass Storage drive.
+ * Returns `false` if the user cancels the browser port picker, `true` if `msc` was sent.
+ */
+export async function rebootFcToMsc(): Promise<boolean> {
+  const support = webSerialSupport();
+  if (!support.supported) throw new Error(support.reason);
+  const serial = getWebSerial()!;
+
+  let port: WebSerialPort;
+  try {
+    port = await serial.requestPort();
+  } catch (reason) {
+    if (reason instanceof DOMException && reason.name === "NotFoundError") return false;
+    throw friendlySerialError(reason);
+  }
+
+  let opened = false;
+  let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+  const encoder = new TextEncoder();
+  try {
+    await port.open({ baudRate: 115200 });
+    opened = true;
+    await port.setSignals?.({ dataTerminalReady: true, requestToSend: false }).catch(() => {});
+    await sleep(160);
+    if (!port.writable) throw new Error("Flight controller serial stream unavailable.");
+    writer = port.writable.getWriter();
+    await writer.write(encoder.encode("#"));
+    await sleep(320);
+    await writer.write(encoder.encode("msc\r\n"));
+    await sleep(200);
+    return true;
+  } catch (reason) {
+    throw friendlySerialError(reason);
+  } finally {
+    try { writer?.releaseLock(); } catch { /* ignore */ }
+    if (opened) {
+      try { await port.close(); } catch { /* ignore on USB reboot */ }
+    }
+  }
+}

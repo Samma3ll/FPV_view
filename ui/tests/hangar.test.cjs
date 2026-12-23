@@ -21,6 +21,7 @@ const modules = {
   react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: component },
   'lucide-react': new Proxy({}, { get: () => component }),
   './betaflight': { BackupUploadDialog: component, usbStageText: () => 'Reading' },
+  './blackbox': { BlackboxSection: component },
   './bf-serial': { webSerialSupport: () => ({ supported: true }), pullBetaflightCli: () => pendingPull },
   './dialogs': { Dialog: component },
   './model': { api: () => {}, bytes: String },
