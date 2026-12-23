@@ -57,7 +57,15 @@ test('USB backup stays associated with its source drone when selection changes',
   find(initial, node => node.props?.title === 'Plug in FC over USB and pull diff all directly').props.onClick();
   // The user selects B while A's serial transfer is pending; B's detail request completes.
   cells[0] = b;
-  render(b.id);
+  const duringPull = render(b.id);
+  const manualButtons = [];
+  find(duringPull, node => {
+    const text = JSON.stringify(node.props?.children);
+    if (node.type === 'button' && /Save Betaflight backup|Save CLI backup|Paste or upload CLI/.test(text)) manualButtons.push(node);
+    return false;
+  });
+  assert.ok(manualButtons.length >= 2);
+  assert.ok(manualButtons.every(button => button.props.disabled));
   finishPull({ content: '# diff all\n# backup from drone-A\n', bytes: 42 });
   await new Promise(resolve => setImmediate(resolve));
   const result = find(render(b.id), node => node.props?.initialContent?.includes('backup from drone-A'));

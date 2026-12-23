@@ -316,7 +316,7 @@ export function HangarView({
         {section === "fleet" ? (
           <>
             {droneDetail && (
-              <button className="btn" onClick={() => setBackupUploadOpen(true)}>
+              <button className="btn" disabled={Boolean(usbPullProgress)} onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
                 <Terminal size={15} /> Save Betaflight backup
               </button>
             )}
@@ -506,7 +506,7 @@ export function HangarView({
                         <Usb size={14} /> Pull diff all (USB)
                       </button>
                     )}
-                    <button className="btn primary compact" onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
+                    <button className="btn primary compact" disabled={Boolean(usbPullProgress)} onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
                       <Plus size={14} /> Save CLI backup
                     </button>
                   </div>
@@ -571,7 +571,7 @@ export function HangarView({
                         >
                           <Usb size={14} /> Pull diff all (USB)
                         </button>
-                        <button className="btn compact" onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
+                        <button className="btn compact" disabled={Boolean(usbPullProgress)} onClick={() => { setBackupDraft(null); setBackupUploadOpen(true); }}>
                           <Plus size={14} /> Paste or upload CLI
                         </button>
                       </div>
@@ -877,6 +877,7 @@ export function HangarView({
 
     {backupUploadOpen && backupUploadDrone && (
       <BackupUploadDialog
+        key={`${backupUploadDrone.id}:${backupDraft ? "draft" : "manual"}`}
         droneId={backupUploadDrone.id}
         droneName={backupUploadDrone.name}
         defaultFc={backupUploadDrone.specs.fc}

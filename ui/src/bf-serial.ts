@@ -193,6 +193,7 @@ export async function pullBetaflightCli(
   };
 
   try {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     emit("opening");
     await port.open({ baudRate: 115200, bufferSize: 65536 });
     opened = true;
