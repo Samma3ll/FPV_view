@@ -14,12 +14,13 @@ function summary(used = 10) {
   return payload;
 }
 
-async function fixture({ legacy = false, chunks, rejectIdentity = false } = {}) {
+async function fixture({ legacy = false, chunks, rejectIdentity = false, onCommand } = {}) {
   const sent = [];
   let msp;
   const port = serialPort((frame, controller) => {
     const cmd = frame[4] | frame[5] << 8;
     sent.push(cmd);
+    if (onCommand?.(cmd, controller, msp)) return;
     const payloads = {
       1: new Uint8Array([0, 1, legacy ? 40 : 46]), 2: encoder.encode('BTFL'),
       3: new Uint8Array([4, 5, 2]), 4: new Uint8Array(), 10: encoder.encode('Test quad'), 70: summary(),
@@ -53,6 +54,64 @@ test('connect serializes all identity queries and reads flash status', async () 
     assert.equal(session.identity.fcVersion, '4.5.2');
     assert.equal(session.identity.craftName, 'Test quad');
     assert.equal(session.identity.dataflash.usedSize, 10);
+  } finally { await session.close(); }
+});
+
+for (const ending of ['closed', 'error']) {
+  test(`fails pending and future requests promptly when USB is ${ending}`, async () => {
+    const { session } = await fixture({ onCommand(cmd, controller) {
+      if (cmd !== 99) return false;
+      if (ending === 'closed') controller.close();
+      else controller.error(new Error('USB unplugged'));
+      return true;
+    } });
+    try {
+      await assert.rejects(session.request(99, undefined, 60_000), /disconnected|USB unplugged/);
+      await assert.rejects(session.getDataflashSummary(), /disconnected|USB unplugged/);
+    } finally { await session.close(); }
+  });
+}
+
+test('disconnect during erase polling fails without waiting for the erase deadline', async () => {
+  let erasing = false;
+  const { session } = await fixture({ onCommand(cmd, controller, msp) {
+    if (cmd === 72) {
+      erasing = true;
+      const ack = msp.encodeMspV2(cmd); ack[2] = 62;
+      controller.enqueue(ack);
+      return true;
+    }
+    if (erasing && cmd === 70) { controller.close(); return true; }
+    return false;
+  } });
+  try { await assert.rejects(session.eraseDataflash(), /disconnected/); }
+  finally { await session.close(); }
+});
+
+test('already cancelled erase sends no destructive command', async () => {
+  const { session, sent } = await fixture();
+  const abort = new AbortController(); abort.abort();
+  try {
+    await assert.rejects(session.eraseDataflash({ signal: abort.signal }), { name: 'AbortError' });
+    assert.ok(!sent.includes(72));
+  } finally { await session.close(); }
+});
+
+test('a late write rejection cannot clear the waiter for a retry of the same command', async () => {
+  const msp = sourceLoader()('bf-msp.ts');
+  const session = new msp.MspSession({ close: async () => {} });
+  let rejectOld;
+  let writes = 0;
+  session.writer = { write: () => ++writes === 1
+    ? new Promise((resolve, reject) => { rejectOld = reject; }) : Promise.resolve() };
+  try {
+    await assert.rejects(session.request(99, undefined, 20), /timed out/);
+    const retry = session.request(99, undefined, 1000);
+    rejectOld(new Error('Late write failure'));
+    await new Promise(resolve => setImmediate(resolve));
+    const reply = msp.encodeMspV2(99); reply[2] = 62;
+    session.parser.feed(reply);
+    assert.equal((await retry).cmd, 99);
   } finally { await session.close(); }
 });
 

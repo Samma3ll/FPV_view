@@ -969,8 +969,10 @@ def _safe_blackbox_name(raw_name: str, drone_name: str) -> str:
         cleaned = f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.bbl"
     ext = Path(cleaned).suffix.lower()
     if ext not in (".bbl", ".bfl", ".txt", ".log"):
-        cleaned = f"{cleaned}.bbl"
-    return cleaned[:180]
+        stem, ext = cleaned, ".bbl"
+    else:
+        stem = cleaned[:-len(ext)]
+    return f"{stem[:180 - len(ext)]}{ext}"
 
 
 @router.post("/hangar/drones/{drone_id}/blackbox", status_code=201)
@@ -1020,13 +1022,13 @@ async def upload_blackbox(
         if x_expected_sha256 and digest.lower() != x_expected_sha256.strip().lower():
             raise HTTPException(422, "Upload checksum mismatch — file verification failed")
         os.replace(tmp, dest)
-    except Exception:
+    except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
-    parsed = await run_in_threadpool(parse_blackbox_headers, dest)
-    now = time.time()
     try:
+        parsed = await run_in_threadpool(parse_blackbox_headers, dest)
+        now = time.time()
         with db(write=True) as connection:
             _drone_row(connection, drone_id)
             connection.execute(
@@ -1054,7 +1056,7 @@ async def upload_blackbox(
             connection.execute("UPDATE drones SET updated=? WHERE id=?", (now, drone_id))
             row = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
             return _public_blackbox(row)
-    except Exception:
+    except BaseException:
         dest.unlink(missing_ok=True)
         raise
 

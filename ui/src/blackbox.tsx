@@ -49,12 +49,23 @@ export function BlackboxSection({
 }) {
   const [connecting, setConnecting] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [session, setSession] = useState<MspSession | null>(null);
+  const [connection, setConnection] = useState<{ drone: Drone; session: MspSession } | null>(null);
   const [editing, setEditing] = useState<BlackboxLog | null>(null);
+  const mountedRef = useRef(false);
+  const sessionRef = useRef<MspSession | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const serialSupport = useMemo(() => webSerialSupport(), []);
 
   const logs = drone.blackbox_logs ?? [];
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void sessionRef.current?.close();
+      sessionRef.current = null;
+    };
+  }, []);
 
   async function startUsbPull() {
     if (connecting) return;
@@ -62,15 +73,21 @@ export function BlackboxSection({
       notice(serialSupport.reason, true);
       return;
     }
+    const sourceDrone = drone;
     setConnecting(true);
     try {
       const opened = await MspSession.connect();
       if (!opened) return;
-      setSession(opened);
+      if (!mountedRef.current) {
+        await opened.close();
+        return;
+      }
+      sessionRef.current = opened;
+      setConnection({ drone: sourceDrone, session: opened });
     } catch (reason) {
-      notice(reason instanceof Error ? reason.message : String(reason), true);
+      if (mountedRef.current) notice(reason instanceof Error ? reason.message : String(reason), true);
     } finally {
-      setConnecting(false);
+      if (mountedRef.current) setConnecting(false);
     }
   }
 
@@ -239,15 +256,16 @@ export function BlackboxSection({
       </div>
     </section>
 
-    {session && (
+    {connection && (
       <BlackboxPullDialog
-        drone={drone}
-        session={session}
+        drone={connection.drone}
+        session={connection.session}
         onSaved={onChanged}
         notice={notice}
         close={() => {
-          void session.close();
-          setSession(null);
+          void connection.session.close();
+          sessionRef.current = null;
+          setConnection(null);
         }}
       />
     )}
@@ -266,7 +284,7 @@ export function BlackboxSection({
   </>;
 }
 
-type PullPhase = "ready" | "pulling" | "saving" | "saved" | "erasing" | "erased";
+type PullPhase = "ready" | "pulling" | "saving" | "saved" | "erasing" | "erased" | "erase_failed";
 
 function BlackboxPullDialog({
   drone,
@@ -294,7 +312,6 @@ function BlackboxPullDialog({
 
   useEffect(() => () => {
     abortRef.current?.abort();
-    void session.close();
   }, [session]);
 
   const expectedTarget = drone.specs.fc_target.trim();
@@ -376,8 +393,8 @@ function BlackboxPullDialog({
       setPhase("erased");
       notice("FC Blackbox flash erased and ready for the next flight.");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      setPhase("saved");
+      setError(`Could not verify flash erase. Your archive is saved; reconnect and check FC storage before flying. ${reason instanceof Error ? reason.message : String(reason)}`);
+      setPhase("erase_failed");
     } finally {
       abortRef.current = null;
     }
@@ -385,7 +402,7 @@ function BlackboxPullDialog({
 
   const busy = phase === "pulling" || phase === "saving" || phase === "erasing";
 
-  return <Dialog title={`Blackbox USB Pull · ${drone.name}`} close={() => { abortRef.current?.abort(); close(); }} wide>
+  return <Dialog title={`Blackbox USB Pull · ${drone.name}`} closeDisabled={phase === "erasing"} close={() => { abortRef.current?.abort(); close(); }} wide>
     <div className="dialog-form">
       <div className="bf-parse-banner">
         <Usb size={16} />
@@ -535,7 +552,7 @@ function BlackboxPullDialog({
             )}
           </>
         )}
-        {busy && (
+        {busy && phase !== "erasing" && (
           <button type="button" className="btn" onClick={() => abortRef.current?.abort()}>
             Cancel
           </button>
@@ -548,8 +565,8 @@ function BlackboxPullDialog({
             </button>
           </>
         )}
-        {phase === "erased" && (
-          <button type="button" className="btn primary" onClick={close}>Done</button>
+        {(phase === "erased" || phase === "erase_failed") && (
+          <button type="button" className="btn primary" onClick={close}>{phase === "erased" ? "Done" : "Close"}</button>
         )}
       </footer>
     </div>

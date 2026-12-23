@@ -356,6 +356,8 @@ function friendlyMspError(reason: unknown): Error {
   return reason instanceof Error ? reason : new Error(String(reason));
 }
 
+class MspTimeoutError extends Error {}
+
 export class MspSession {
   private port: WebSerialPort;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -363,6 +365,7 @@ export class MspSession {
   private parser: MspParser;
   private readLoop: Promise<void> | null = null;
   private closed = false;
+  private disconnected: Error | null = null;
   private pending: {
     cmd: number;
     resolve: (frame: MspFrame) => void;
@@ -462,6 +465,7 @@ export class MspSession {
 
   private startReadLoop() {
     this.readLoop = (async () => {
+      let failure = new Error("USB serial connection disconnected.");
       try {
         while (!this.closed && this.reader) {
           const { value, done } = await this.reader.read();
@@ -471,31 +475,36 @@ export class MspSession {
           }
         }
       } catch (err) {
-        if (this.pending) {
+        failure = friendlyMspError(err);
+      } finally {
+        if (!this.closed) this.disconnected = failure;
+        if (!this.closed && this.pending) {
           const waiter = this.pending;
           this.pending = null;
           clearTimeout(waiter.timer);
-          waiter.reject(friendlyMspError(err));
+          waiter.reject(failure);
         }
       }
     })();
   }
 
   async request(cmd: number, payload?: Uint8Array, timeoutMs = 2000): Promise<MspFrame> {
+    if (this.disconnected) throw this.disconnected;
     if (this.closed || !this.writer) throw new Error("USB serial connection is closed.");
     if (this.pending) throw new Error("Another MSP request is already in progress.");
 
     const frame = encodeMspV2(cmd, payload);
     return new Promise<MspFrame>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.pending?.cmd === cmd) {
+        if (this.pending === waiter) {
           this.pending = null;
-          reject(new Error(`Flight controller timed out on MSP command ${cmd}. Make sure it is running Betaflight (not DFU or CLI).`));
+          reject(new MspTimeoutError(`Flight controller timed out on MSP command ${cmd}. Make sure it is running Betaflight (not DFU or CLI).`));
         }
       }, timeoutMs);
-      this.pending = { cmd, resolve, reject, timer };
+      const waiter = { cmd, resolve, reject, timer };
+      this.pending = waiter;
       this.writer!.write(frame).catch(err => {
-        if (this.pending?.cmd === cmd) {
+        if (this.pending === waiter) {
           this.pending = null;
           clearTimeout(timer);
           reject(friendlyMspError(err));
@@ -619,6 +628,7 @@ export class MspSession {
     } = {},
   ): Promise<DataflashSummary> {
     const { onProgress, signal } = options;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     await this.request(MSP_DATAFLASH_ERASE, undefined, 4000);
     const startedAt = performance.now();
     const deadline = startedAt + 120_000;
@@ -633,7 +643,8 @@ export class MspSession {
         if (summary.ready && summary.usedSize === 0) {
           return summary;
         }
-      } catch {
+      } catch (reason) {
+        if (this.closed || this.disconnected || !(reason instanceof MspTimeoutError)) throw reason;
         // Some SPI flash chips briefly pause MSP replies while bulk erasing; keep polling.
       }
       await sleep(500, signal);
