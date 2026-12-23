@@ -36,3 +36,18 @@ for (const ending of ['closed', 'stalled', 'error']) {
     await assert.rejects(cli.pullBetaflightCli('diff all'), /Incomplete Betaflight output|USB disconnected/);
   });
 }
+
+test('cancelling while the port picker is open never opens the chosen port', async () => {
+  let selectPort;
+  let opens = 0;
+  const selected = new Promise(resolve => { selectPort = resolve; });
+  const cli = sourceLoader({}, {
+    window: { isSecureContext: true }, navigator: { serial: { requestPort: () => selected } },
+  })('bf-serial.ts');
+  const abort = new AbortController();
+  const pull = cli.pullBetaflightCli('diff all', { signal: abort.signal });
+  abort.abort();
+  selectPort({ open: async () => { opens++; } });
+  await assert.rejects(pull, /cancelled/);
+  assert.equal(opens, 0);
+});
