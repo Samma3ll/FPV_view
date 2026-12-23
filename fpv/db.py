@@ -116,6 +116,23 @@ CREATE TABLE IF NOT EXISTS drone_consumables (
   consumable_id TEXT NOT NULL REFERENCES consumables(id) ON DELETE CASCADE,
   PRIMARY KEY (drone_id, consumable_id)
 );
+CREATE TABLE IF NOT EXISTS blackbox_logs (
+  id TEXT PRIMARY KEY,
+  drone_id TEXT NOT NULL REFERENCES drones(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  stored_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'upload',
+  firmware TEXT NOT NULL DEFAULT '',
+  craft_name TEXT NOT NULL DEFAULT '',
+  sessions INTEGER NOT NULL DEFAULT 0,
+  logged_at TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '{}',
+  created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS blackbox_logs_drone ON blackbox_logs(drone_id, created DESC);
 CREATE TABLE IF NOT EXISTS nas_shares (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -161,7 +178,7 @@ def connect():
 
 
 def initialize():
-    for directory in ("", "originals", "uploads", "cache", "outputs", "hangar/photos"):
+    for directory in ("", "originals", "uploads", "cache", "outputs", "hangar/photos", "hangar/blackbox"):
         (DATA / directory).mkdir(parents=True, exist_ok=True)
     try:
         NAS_ROOT.mkdir(parents=True, exist_ok=True)

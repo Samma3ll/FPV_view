@@ -14,6 +14,9 @@ Open [FPV View](http://127.0.0.1:8765) on the Docker host once started.
   - Pin a **Golden Restore** snapshot per quad.
   - Switch between **Same FC (Full Restore)** and **Different FC Swap (Portable Tune)** mode (automatically strips board-specific `board_name`, `resource`, `timer`, `dma`, gyro alignment, and SPI/I2C bus lines for safe cross-FC restoration).
   - Built-in line-by-line **Diff Viewer** to compare any two backups of a quad, plus one-click copy and `.txt` download.
+- **Blackbox Flight Logs & Verified Flash Erase**:
+  - Pull onboard Betaflight Blackbox Dataflash logs directly over USB (`MSP_DATAFLASH_SUMMARY` / `MSP_DATAFLASH_READ` via Web Serial) with live progress, automatic `.bbl` header parsing (flight count, firmware, craft name), SHA-256 disk verification, and confirmed `MSP_DATAFLASH_ERASE` flash cleanup only after the log is verified saved.
+  - Also supports manual `.bbl`/`.bfl` file uploads and one-click FC reboot to USB Mass Storage (`msc`).
 - **Consumables & Spares Inventory**: Track props, LiPos, straps, arms, motors, antennas, and hardware with low-stock alerts, storage bins, reorder links, quick `-1` / `+1` / `+5` stock adjusters, and drone compatibility linking.
 - **Local Video Editor**:
   - Separate landscape (`16:9`) and portrait (`9:16`) timelines with Auto (local OpenCV motion + optional Ollama vision model + DJI orientation telemetry) and Manual marking workflows.

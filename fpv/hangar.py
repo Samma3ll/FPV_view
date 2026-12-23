@@ -1,12 +1,14 @@
 import hashlib
 import json
+import os
 import re
 import time
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import Field
 
@@ -17,9 +19,12 @@ router = APIRouter(prefix="/api", tags=["hangar"])
 
 DroneStatus = Literal["ready", "maintenance", "grounded", "retired"]
 BackupType = Literal["diff_all", "diff", "dump_all", "dump", "custom"]
+BlackboxSource = Literal["usb_msp", "upload"]
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_BACKUP_BYTES = 4 * 1024 * 1024
+MAX_BLACKBOX_BYTES = 256 * 1024 * 1024
+BLACKBOX_MARKER = b"H Product:Blackbox flight data recorder"
 
 PORTABLE_SKIP_PREFIXES = (
     "board_name ",
@@ -137,6 +142,80 @@ class ConsumablePayload(edit.Model):
 class StockAdjust(edit.Model):
     delta: int | None = Field(default=None, ge=-10000, le=10000)
     quantity: int | None = Field(default=None, ge=0, le=100000)
+
+
+class BlackboxPatch(edit.Model):
+    filename: str | None = Field(default=None, min_length=1, max_length=180)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+def parse_blackbox_headers(path: Path) -> dict:
+    """Fast streaming scan of a Betaflight .bbl/.bfl log to count sessions and extract H-header metadata."""
+    sessions = 0
+    firmware = ""
+    craft_name = ""
+    logged_at = ""
+    meta: dict[str, str] = {}
+    first_header_block = b""
+    tail = b""
+    chunk_size = 2 * 1024 * 1024
+
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            window = tail + chunk
+            pos = 0
+            while True:
+                idx = window.find(BLACKBOX_MARKER, pos)
+                if idx == -1:
+                    break
+                sessions += 1
+                if not first_header_block:
+                    first_header_block = window[idx : idx + 16384]
+                pos = idx + len(BLACKBOX_MARKER)
+            tail = window[-(len(BLACKBOX_MARKER) - 1) :] if len(window) >= len(BLACKBOX_MARKER) else window
+
+    if first_header_block:
+        for raw_line in first_header_block.splitlines():
+            if not raw_line.startswith(b"H "):
+                if meta:
+                    break
+                continue
+            try:
+                line = raw_line[2:].decode("utf-8", errors="ignore").strip()
+            except Exception:
+                continue
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            key = key.strip()
+            val = val.strip()
+            lower = key.lower()
+            if lower == "firmware revision" and not firmware:
+                firmware = val
+            elif lower == "craft name" and not craft_name:
+                craft_name = val
+            elif lower == "log start datetime" and not logged_at and not val.startswith("0000-00-00"):
+                logged_at = val
+            elif lower in ("firmware type", "looptime", "gyro_sync_denom", "debug_mode", "dshot_bidir"):
+                meta[lower] = val
+
+    return {
+        "sessions": sessions,
+        "firmware": firmware[:160],
+        "craft_name": craft_name[:120],
+        "logged_at": logged_at[:64],
+        "meta": meta,
+    }
+
+
+def _public_blackbox(row) -> dict:
+    item = decoded(row, "meta")
+    item.pop("stored_path", None)
+    item["download_url"] = f'/api/hangar/blackbox/{item["id"]}/download'
+    return item
 
 
 def parse_betaflight(content: str) -> dict:
@@ -335,8 +414,18 @@ def _public_drone(connection, row, include_backups: bool = False) -> dict:
     ]
     item["consumable_ids"] = consumable_ids
     item["consumable_count"] = len(consumable_ids)
+    bb_rows = list(
+        connection.execute(
+            """SELECT id, drone_id, filename, size, sha256, source, firmware, craft_name,
+                      sessions, logged_at, notes, meta, created
+               FROM blackbox_logs WHERE drone_id=? ORDER BY created DESC""",
+            (item["id"],),
+        )
+    )
+    item["blackbox_count"] = len(bb_rows)
     if include_backups:
         item["backups"] = summaries
+        item["blackbox_logs"] = [_public_blackbox(r) for r in bb_rows]
     return item
 
 
@@ -547,9 +636,14 @@ def log_flight(drone_id: str):
 @router.delete("/hangar/drones/{drone_id}")
 def delete_drone(drone_id: str):
     photo_rel = None
+    bb_paths: list[str] = []
     with db(write=True) as connection:
         row = _drone_row(connection, drone_id)
         photo_rel = row["photo"]
+        bb_paths = [
+            r["stored_path"]
+            for r in connection.execute("SELECT stored_path FROM blackbox_logs WHERE drone_id=?", (drone_id,))
+        ]
         connection.execute("DELETE FROM drones WHERE id=?", (drone_id,))
         for proj in connection.execute("SELECT id, settings FROM projects").fetchall():
             cfg = json.loads(proj["settings"])
@@ -559,6 +653,11 @@ def delete_drone(drone_id: str):
     if photo_rel:
         path = (DATA / photo_rel).resolve()
         if path.is_relative_to(DATA / "hangar" / "photos"):
+            path.unlink(missing_ok=True)
+    bb_root = (DATA / "hangar" / "blackbox").resolve()
+    for rel in bb_paths:
+        path = (DATA / rel).resolve()
+        if path.is_relative_to(bb_root):
             path.unlink(missing_ok=True)
     return {"deleted": drone_id}
 
@@ -861,3 +960,146 @@ def delete_consumable(consumable_id: str):
             raise HTTPException(404, "Consumable not found")
         connection.execute("DELETE FROM consumables WHERE id=?", (consumable_id,))
     return {"deleted": consumable_id}
+
+
+def _safe_blackbox_name(raw_name: str, drone_name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name.replace("\\", "/").split("/")[-1]).strip("._")
+    if not cleaned:
+        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", drone_name).strip("_") or "drone"
+        cleaned = f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.bbl"
+    ext = Path(cleaned).suffix.lower()
+    if ext not in (".bbl", ".bfl", ".txt", ".log"):
+        cleaned = f"{cleaned}.bbl"
+    return cleaned[:180]
+
+
+@router.post("/hangar/drones/{drone_id}/blackbox", status_code=201)
+async def upload_blackbox(
+    drone_id: str,
+    request: Request,
+    filename: str = "",
+    source: BlackboxSource = "upload",
+    notes: str = "",
+    x_expected_size: int | None = Header(default=None),
+    x_expected_sha256: str | None = Header(default=None),
+):
+    with db() as connection:
+        drone = _drone_row(connection, drone_id)
+        drone_name = drone["name"]
+
+    log_id = uid()
+    safe_name = _safe_blackbox_name(filename, drone_name)
+    ext = Path(safe_name).suffix.lower()
+    rel = f"hangar/blackbox/{log_id}{ext}"
+    dest = (DATA / rel).resolve()
+    bb_root = (DATA / "hangar" / "blackbox").resolve()
+    if not dest.is_relative_to(bb_root):
+        raise HTTPException(400, "Invalid storage path")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(f"{ext}.part")
+
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+        with tmp.open("wb") as out:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_BLACKBOX_BYTES:
+                    raise HTTPException(413, "Blackbox log exceeds 256 MB limit")
+                hasher.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if total == 0:
+            raise HTTPException(422, "Blackbox log is empty")
+        digest = hasher.hexdigest()
+        if x_expected_size is not None and total != x_expected_size:
+            raise HTTPException(422, f"Upload size mismatch ({total} received vs {x_expected_size} expected)")
+        if x_expected_sha256 and digest.lower() != x_expected_sha256.strip().lower():
+            raise HTTPException(422, "Upload checksum mismatch — file verification failed")
+        os.replace(tmp, dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    parsed = await run_in_threadpool(parse_blackbox_headers, dest)
+    now = time.time()
+    try:
+        with db(write=True) as connection:
+            _drone_row(connection, drone_id)
+            connection.execute(
+                """INSERT INTO blackbox_logs(
+                     id, drone_id, filename, stored_path, size, sha256, source,
+                     firmware, craft_name, sessions, logged_at, notes, meta, created
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    log_id,
+                    drone_id,
+                    safe_name,
+                    rel,
+                    total,
+                    digest,
+                    source,
+                    parsed["firmware"],
+                    parsed["craft_name"],
+                    parsed["sessions"],
+                    parsed["logged_at"],
+                    notes.strip()[:2000],
+                    pack(parsed["meta"]),
+                    now,
+                ),
+            )
+            connection.execute("UPDATE drones SET updated=? WHERE id=?", (now, drone_id))
+            row = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
+            return _public_blackbox(row)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+@router.get("/hangar/blackbox/{log_id}/download")
+def download_blackbox(log_id: str):
+    with db() as connection:
+        row = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Blackbox log not found")
+        path = (DATA / row["stored_path"]).resolve()
+        filename = row["filename"]
+    bb_root = (DATA / "hangar" / "blackbox").resolve()
+    if not path.is_relative_to(bb_root) or not path.is_file():
+        raise HTTPException(404, "Blackbox log file missing on disk")
+    return FileResponse(path, media_type="application/octet-stream", filename=filename)
+
+
+@router.patch("/hangar/blackbox/{log_id}")
+def patch_blackbox(log_id: str, value: BlackboxPatch):
+    with db(write=True) as connection:
+        row = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Blackbox log not found")
+        drone = _drone_row(connection, row["drone_id"])
+        filename = _safe_blackbox_name(value.filename, drone["name"]) if value.filename is not None else row["filename"]
+        notes = value.notes.strip() if value.notes is not None else row["notes"]
+        connection.execute("UPDATE blackbox_logs SET filename=?, notes=? WHERE id=?", (filename, notes, log_id))
+        updated = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
+        return _public_blackbox(updated)
+
+
+@router.delete("/hangar/blackbox/{log_id}")
+def delete_blackbox(log_id: str):
+    stored_path = None
+    with db(write=True) as connection:
+        row = connection.execute("SELECT * FROM blackbox_logs WHERE id=?", (log_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Blackbox log not found")
+        stored_path = row["stored_path"]
+        connection.execute("DELETE FROM blackbox_logs WHERE id=?", (log_id,))
+        connection.execute("UPDATE drones SET updated=? WHERE id=?", (time.time(), row["drone_id"]))
+    if stored_path:
+        path = (DATA / stored_path).resolve()
+        bb_root = (DATA / "hangar" / "blackbox").resolve()
+        if path.is_relative_to(bb_root):
+            path.unlink(missing_ok=True)
+    return {"deleted": log_id}
