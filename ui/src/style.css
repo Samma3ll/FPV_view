@@ -523,6 +523,23 @@ button.kpi-card:hover { border-color: #556146; background: #1c201e; transform: t
 
 /* ── Betaflight Dialogs & CLI Viewer ─────────────────────────── */
 .compact-drop { padding: 12px; }
+.usb-pull-bar {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 11px 12px; border-radius: 8px; border: 1px solid #455432;
+  background: linear-gradient(135deg, #1d2418 0%, #171a1c 80%);
+}
+.usb-pull-info { flex: 1; min-width: 200px; display: grid; gap: 3px; }
+.usb-pull-info svg { color: var(--accent); }
+.usb-pull-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.usb-live-status {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+  padding: 9px 12px; border-radius: 7px; border: 1px solid #566b34; background: #1e2519;
+  font-size: .86rem; color: #e7f0d3;
+}
+.usb-live-status svg { color: var(--accent); }
+.usb-live-status > span { flex: 1; font-family: var(--mono); font-size: .81rem; }
+@keyframes fpv-spin { to { transform: rotate(360deg); } }
+.spin { animation: fpv-spin .9s linear infinite; }
 .bf-parse-banner {
   display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 7px;
   border: 1px solid #4e6132; background: #1e2519; color: var(--accent);

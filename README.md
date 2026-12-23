@@ -9,6 +9,7 @@ Open [FPV View](http://127.0.0.1:8765) on the Docker host once started.
 - **Homepage Dashboard**: Fleet readiness at a glance, recent edit projects, low-stock consumables watchlist with quick restock buttons, and one-click access to recent Betaflight backups.
 - **Drone Hangar & Build Sheets**: Catalogue your quads with photos, status (`Airworthy`, `On Bench`, `Grounded`, `Retired`), flight counter, and full component specs (frame, FC, board target, ESC, motors, VTX, camera, receiver, battery, props, weight, and bench notes).
 - **Betaflight CLI Backups & Fast FC Swaps**:
+  - **Direct USB Pull (`diff all` / `dump all`)**: Pull a read-only CLI backup straight from your flight controller over USB via Web Serial (Chrome/Edge on `http://127.0.0.1:8765`, with board-target mismatch protection and clean CLI exit) — no Betaflight Configurator or Docker USB passthrough required.
   - Upload or paste `diff all`, `diff`, `dump all`, or `dump` outputs — automatically parses Betaflight version, board target, MCU, craft name, and config sections.
   - Pin a **Golden Restore** snapshot per quad.
   - Switch between **Same FC (Full Restore)** and **Different FC Swap (Portable Tune)** mode (automatically strips board-specific `board_name`, `resource`, `timer`, `dma`, gyro alignment, and SPI/I2C bus lines for safe cross-FC restoration).
