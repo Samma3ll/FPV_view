@@ -45,7 +45,7 @@ export function HangarView({
   const [droneModal, setDroneModal] = useState<"new" | Drone | null>(null);
   const [consumableModal, setConsumableModal] = useState<"new" | Consumable | null>(null);
   const [backupUploadOpen, setBackupUploadOpen] = useState(false);
-  const [backupDraft, setBackupDraft] = useState<{ content: string; label: string } | null>(null);
+  const [backupDraft, setBackupDraft] = useState<{ drone: Drone; content: string; label: string } | null>(null);
   const [usbPullProgress, setUsbPullProgress] = useState<UsbPullProgress | null>(null);
   const usbPullAbortRef = useRef<AbortController | null>(null);
   const [viewerBackupId, setViewerBackupId] = useState<string | null>(null);
@@ -53,6 +53,7 @@ export function HangarView({
   const [busy, setBusy] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const serialSupport = useMemo(() => webSerialSupport(), []);
+  const backupUploadDrone = backupDraft?.drone ?? droneDetail;
 
   useEffect(() => () => { usbPullAbortRef.current?.abort(); }, []);
 
@@ -73,7 +74,7 @@ export function HangarView({
       if (!result) return;
       const parsed = previewParseBetaflight(result.content);
       const ver = parsed.bfVersion ? ` · BF ${parsed.bfVersion}` : "";
-      setBackupDraft({ content: result.content, label: `USB diff all${ver}` });
+      setBackupDraft({ drone: droneDetail, content: result.content, label: `USB diff all${ver}` });
       setBackupUploadOpen(true);
       notice(`Pulled diff all (${(result.bytes / 1024).toFixed(1)} KB) from flight controller.`);
     } catch (reason) {
@@ -863,12 +864,12 @@ export function HangarView({
       />
     )}
 
-    {backupUploadOpen && droneDetail && (
+    {backupUploadOpen && backupUploadDrone && (
       <BackupUploadDialog
-        droneId={droneDetail.id}
-        droneName={droneDetail.name}
-        defaultFc={droneDetail.specs.fc}
-        expectedTarget={droneDetail.specs.fc_target}
+        droneId={backupUploadDrone.id}
+        droneName={backupUploadDrone.name}
+        defaultFc={backupUploadDrone.specs.fc}
+        expectedTarget={backupUploadDrone.specs.fc_target}
         initialContent={backupDraft?.content}
         initialLabel={backupDraft?.label}
         close={() => { setBackupUploadOpen(false); setBackupDraft(null); }}
@@ -876,7 +877,7 @@ export function HangarView({
           setBackupUploadOpen(false);
           setBackupDraft(null);
           await onRefresh();
-          await loadDroneDetail(droneDetail.id);
+          if (droneDetail) await loadDroneDetail(droneDetail.id);
           notice(`Saved Betaflight backup "${saved.label}".`);
         }}
       />
