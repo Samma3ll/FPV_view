@@ -1,0 +1,72 @@
+name: fpv-view
+
+x-editor: &editor
+  image: fpv-view:local
+  pull_policy: never
+  restart: unless-stopped
+  cap_add:
+    - SYS_ADMIN
+  security_opt:
+    - apparmor:unconfined
+  volumes:
+    - workspace:/data
+    - type: bind
+      source: ${FPV_IMPORT_DIR:-./imports}
+      target: /imports
+      read_only: true
+  environment:
+    FPV_DATA: /data
+    FPV_IMPORTS: /imports
+    FPV_NAS_ROOT: /mnt/nas
+    FPV_VISION_URL: http://vision:11434
+    FPV_VISION_MODEL: qwen3-vl:4b-instruct
+    FPV_NVENC: ${FPV_NVENC:-auto}
+    FPV_LAN_IP: ${FPV_LAN_IP:-}
+    FPV_VISION_WINDOWS: ${FPV_VISION_WINDOWS:-8}
+
+services:
+  app:
+    <<: *editor
+    build: .
+    ports:
+      - "127.0.0.1:${FPV_PORT:-8765}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    <<: *editor
+    command: ["python", "-m", "fpv.worker"]
+    stop_grace_period: 15s
+    depends_on:
+      app:
+        condition: service_healthy
+
+  vision:
+    image: ollama/ollama:0.40.21
+    profiles: ["vision"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - models:/root/.ollama
+
+  lan:
+    image: nginx:stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    profiles: ["lan"]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${FPV_LAN_IP:-127.0.0.2}:${FPV_PORT:-8765}:8080"
+    volumes:
+      - ./deploy/lan.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  workspace:
+  models:

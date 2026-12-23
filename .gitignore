@@ -1,0 +1,9 @@
+.env
+/.lan-access/
+/data/
+/imports/*
+!/imports/.gitkeep
+ui/node_modules/
+ui/dist/
+**/__pycache__/
+.qa/

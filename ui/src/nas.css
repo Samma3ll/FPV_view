@@ -1,0 +1,428 @@
+/* NAS share manager & import source bar */
+
+.nas-source-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: #151719;
+  border-bottom: 1px solid var(--line);
+}
+
+.nas-source-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.nas-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  max-width: 220px;
+  padding: 4px 9px;
+  border: 1px solid var(--line-light);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: #cdd2d3;
+  font-size: .82rem;
+  font-weight: 600;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+
+.nas-source-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nas-source-pill:hover {
+  background: #272b2f;
+  border-color: #535b5c;
+  color: #f1f3f5;
+}
+
+.nas-source-pill.active {
+  background: var(--accent-dim);
+  border-color: #e3fa7088;
+  color: #f4f8e2;
+}
+
+.nas-source-pill.active svg {
+  color: var(--accent);
+}
+
+.nas-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--soft);
+}
+
+.nas-dot.mounted {
+  background: var(--accent);
+  box-shadow: 0 0 7px #e3fa7055;
+}
+
+.nas-dot.warn {
+  background: #fbb97e;
+}
+
+.nas-dot.error {
+  background: var(--red);
+}
+
+.nas-proto {
+  font-family: var(--mono);
+  font-size: .69rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-light);
+  background: #141618;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.nas-proto.smb {
+  color: #c5e3a4;
+  border-color: #3f4d31;
+  background: #1e2519;
+}
+
+.nas-proto.nfs {
+  color: #a9d9e6;
+  border-color: #2f4b54;
+  background: #182428;
+}
+
+.nas-ro-badge {
+  font-family: var(--mono);
+  font-size: .68rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--soft);
+  background: #141618;
+}
+
+.nas-inline-error {
+  margin: 14px 4px;
+  padding: 12px 14px;
+  border: 1px solid #6b3f3f;
+  border-radius: 8px;
+  background: #271b1a;
+  display: grid;
+  gap: 10px;
+}
+
+.nas-inline-error p {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--red);
+  font-size: .86rem;
+  line-height: 1.45;
+}
+
+.nas-inline-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* NAS Manager Dialog */
+
+.nas-dialog {
+  width: min(680px, calc(100vw - 24px));
+}
+
+.nas-body {
+  padding: 14px 16px 16px;
+  display: grid;
+  gap: 14px;
+  max-height: calc(84vh - 56px);
+  overflow: auto;
+}
+
+.nas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nas-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nas-empty {
+  border: 1px dashed var(--line-light);
+  border-radius: 9px;
+  background: #15181b;
+  padding: 28px 18px;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.nas-empty-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid #e3fa7044;
+  background: var(--accent-dim);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.nas-empty strong {
+  font-size: .98rem;
+  color: #f1f3f5;
+}
+
+.nas-list {
+  display: grid;
+  gap: 10px;
+}
+
+.nas-card {
+  border: 1px solid var(--line-light);
+  border-radius: 9px;
+  background: #15181b;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.nas-card.mounted {
+  border-color: #465433;
+  background: #171b18;
+}
+
+.nas-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nas-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nas-card-title strong {
+  font-size: .95rem;
+  color: #f1f3f5;
+}
+
+.nas-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.nas-target {
+  font-family: var(--mono);
+  font-size: .81rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.nas-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: .79rem;
+  color: var(--soft);
+}
+
+.nas-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nas-status-label {
+  font-weight: 600;
+}
+
+.nas-status-label.mounted {
+  color: var(--accent);
+}
+
+.nas-status-label.warn {
+  color: #fbb97e;
+}
+
+.nas-status-label.error {
+  color: var(--red);
+}
+
+.nas-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #6b3f3f;
+  background: #2b1d1c;
+  color: var(--red);
+  font-size: .82rem;
+  line-height: 1.42;
+}
+
+.nas-error svg {
+  margin-top: 2px;
+}
+
+.nas-confirm {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: .84rem;
+  color: #e9d0cd;
+}
+
+.nas-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn.danger-fill {
+  background: #532624;
+  border-color: #8f4743;
+  color: #ffd9d4;
+}
+
+.btn.danger-fill:not(:disabled):hover {
+  background: #6a2f2c;
+  border-color: var(--red);
+  color: #fff;
+}
+
+/* Add / Edit Form */
+
+.nas-form {
+  display: grid;
+  gap: 12px;
+}
+
+.nas-form-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nas-form-head h3 {
+  font-size: .98rem;
+  color: #f1f3f5;
+}
+
+.nas-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nas-proto-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nas-proto-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line-light);
+  border-radius: 7px;
+  background: #141618;
+  cursor: pointer;
+}
+
+.nas-proto-option:has(input:checked) {
+  border-color: #e3fa7080;
+  background: var(--accent-dim);
+}
+
+.nas-proto-option input {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+}
+
+.nas-proto-option span {
+  display: grid;
+  gap: 2px;
+}
+
+.nas-proto-option strong {
+  color: #f1f3f5;
+  font-size: .88rem;
+}
+
+.nas-advanced {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: .86rem;
+}
+
+.nas-advanced summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding: 3px 0;
+}
+
+.nas-advanced-inner {
+  margin-top: 10px;
+  display: grid;
+  gap: 10px;
+}
+
+.nas-password-stack {
+  display: grid;
+  gap: 6px;
+}
+
+.nas-spin {
+  animation: nas-spin 1s linear infinite;
+}
+
+@keyframes nas-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .nas-field-pair,
+  .nas-proto-grid {
+    grid-template-columns: 1fr;
+  }
+}

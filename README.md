@@ -1,0 +1,64 @@
+# FPV View
+
+FPV View is a local-first FPV pilot command center and video editor. It combines a **Homepage** dashboard, a **Drone Hangar** (fleet catalogue, hardware build sheets, consumables inventory, and Betaflight CLI backups for fast flight controller swaps), and a GPU-accelerated **Video Editor** with direct **SMB / NFS NAS share** support.
+
+Open [FPV View](http://127.0.0.1:8765) on the Docker host once started.
+
+## Highlights
+
+- **Homepage Dashboard**: Fleet readiness at a glance, recent edit projects, low-stock consumables watchlist with quick restock buttons, and one-click access to recent Betaflight backups.
+- **Drone Hangar & Build Sheets**: Catalogue your quads with photos, status (`Airworthy`, `On Bench`, `Grounded`, `Retired`), flight counter, and full component specs (frame, FC, board target, ESC, motors, VTX, camera, receiver, battery, props, weight, and bench notes).
+- **Betaflight CLI Backups & Fast FC Swaps**:
+  - Upload or paste `diff all`, `diff`, `dump all`, or `dump` outputs — automatically parses Betaflight version, board target, MCU, craft name, and config sections.
+  - Pin a **Golden Restore** snapshot per quad.
+  - Switch between **Same FC (Full Restore)** and **Different FC Swap (Portable Tune)** mode (automatically strips board-specific `board_name`, `resource`, `timer`, `dma`, gyro alignment, and SPI/I2C bus lines for safe cross-FC restoration).
+  - Built-in line-by-line **Diff Viewer** to compare any two backups of a quad, plus one-click copy and `.txt` download.
+- **Consumables & Spares Inventory**: Track props, LiPos, straps, arms, motors, antennas, and hardware with low-stock alerts, storage bins, reorder links, quick `-1` / `+1` / `+5` stock adjusters, and drone compatibility linking.
+- **Local Video Editor**:
+  - Separate landscape (`16:9`) and portrait (`9:16`) timelines with Auto (local OpenCV motion + optional Ollama vision model + DJI orientation telemetry) and Manual marking workflows.
+  - **Direct SMB & NFS NAS Editing**: Connect to SMB/CIFS or NFS shares on your NAS directly from the editor (`NAS Shares` or `Browse folder`) and edit footage in place without duplicating files.
+
+## Run on Windows with Docker Desktop
+
+From this directory, copy `.env.example` to `.env` if needed, then build and start the GPU-enabled stack (tested with RTX 4070):
+
+```powershell
+docker compose -f compose.yaml -f compose.gpu.yaml --profile vision up --build -d --wait
+docker compose exec -T vision ollama pull qwen3-vl:4b-instruct
+```
+
+The model download is only needed on first setup. For footage processing without a GPU or vision model, start with:
+
+```powershell
+docker compose up --build -d --wait
+```
+
+and select **Motion only** in project settings.
+
+### Storage & NAS Shares
+
+- Projects, hangar fleet, Betaflight backups, consumables, uploads, proxies, and exports are persisted in the `fpv-view_workspace` Docker volume.
+- Local folder imports mount `FPV_IMPORT_DIR` (defaults to `./imports`) read-only into `/imports`.
+- SMB and NFS NAS shares configured in the UI are mounted read-only by default inside `app` and `worker` under `/mnt/nas/<share_id>` (using `cifs-utils` and `nfs-common` with `SYS_ADMIN`). SMB credentials are never returned by the API and are passed to `mount.cifs` via ephemeral `0600` files.
+
+## Open from another device on the LAN
+
+Set `FPV_LAN_IP` in `.env` to your PC's IPv4 address on a trusted local network and enable the `lan` profile:
+
+```powershell
+docker compose -f compose.yaml -f compose.gpu.yaml --profile vision --profile lan up --build -d --wait
+```
+
+> Note: Devices that can reach `FPV_LAN_IP` can open and edit projects and hangar records without signing in. Only enable `--profile lan` on a trusted private network.
+
+## Development
+
+Frontend (`ui/`):
+
+```powershell
+cd ui
+npm ci
+npm run build
+```
+
+Backend (`fpv/`): FastAPI + SQLite (WAL mode) + background worker (`python -m fpv.worker`).
